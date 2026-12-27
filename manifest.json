@@ -1,0 +1,76 @@
+{
+  "manifest_version": 3,
+  "name": "CodeRead IDE — 小说伪装编程阅读器",
+  "version": "1.0.0",
+  "description": "将小说阅读网页无缝伪装成 VS Code / IntelliJ IDEA / GitHub 等专业编程 IDE 界面，支持多主题与多编程语言切换。",
+  "permissions": [
+    "storage",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "*://www.nunubook.com/*",
+    "*://nunubook.com/*",
+    "*://m.nunubook.com/*"
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "CodeRead IDE — 伪装阅读控制台",
+    "default_popup": "src/popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "background": {
+    "service_worker": "src/background/service-worker.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://www.nunubook.com/*",
+        "*://nunubook.com/*",
+        "*://m.nunubook.com/*"
+      ],
+      "js": [
+        "src/shared/config.js",
+        "src/adapters/nunubook.js",
+        "src/core/code-weaver.js",
+        "src/ui/themes.js",
+        "src/ui/ide-renderer.js",
+        "src/content/main.js"
+      ],
+      "run_at": "document_end"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "src/ui/ide-styles.css"
+      ],
+      "matches": [
+        "*://www.nunubook.com/*",
+        "*://nunubook.com/*",
+        "*://m.nunubook.com/*"
+      ]
+    }
+  ],
+  "commands": {
+    "toggle-boss": {
+      "suggested_key": {
+        "default": "Alt+H"
+      },
+      "description": "一键老板键：切换纯业务代码"
+    },
+    "toggle-ide": {
+      "suggested_key": {
+        "default": "Alt+Shift+I"
+      },
+      "description": "开启/关闭 IDE 伪装视图"
+    }
+  }
+}
