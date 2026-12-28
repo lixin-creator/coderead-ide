@@ -10,6 +10,7 @@
   NS.STORAGE_KEY = 'coderead_ide_settings_v1';
   NS.PROGRESS_KEY = 'coderead_ide_progress_v1';
   NS.SHELF_KEY = 'coderead_ide_bookshelf_v1';
+  NS.CUSTOM_CODE_KEY = 'coderead_ide_custom_code_v1';
 
   /**
    * 内置默认自动识别的常见小说站根域名（其余任意网站可一键加入 autoDomains 自动生效）
@@ -36,7 +37,8 @@
     showMinimap: true,          // 是否显示右侧代码缩略图
     tabDisguise: 'auto',        // 'auto' | 'vscode' | 'github' | 'idea' | 'off'
     customTabTitle: '',         // 自定义伪装标签页标题（留空按当前伪装文件名自动生成）
-    bossKeyEnabled: true        // 是否启用老板键（Alt+H 或双击 Esc）
+    bossKeyEnabled: true,       // 是否启用老板键（Alt+H 或双击 Esc）
+    useCustomCode: true         // 已导入本地代码时是否优先使用自定义代码库
   };
 
   /**

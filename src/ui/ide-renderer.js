@@ -80,6 +80,7 @@
     terminal: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="2.2" width="12.4" height="11.6" rx="1.4"/><polyline points="4.5,6.2 6.8,8.1 4.5,10"/><line x1="8.2" y1="10" x2="11.5" y2="10"/></svg>',
     sliders: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><line x1="2.5" y1="4.5" x2="13.5" y2="4.5"/><circle cx="6" cy="4.5" r="1.4" fill="currentColor"/><line x1="2.5" y1="8.2" x2="13.5" y2="8.2"/><circle cx="10.5" cy="8.2" r="1.4" fill="currentColor"/><line x1="2.5" y1="11.9" x2="13.5" y2="11.9"/><circle cx="7.5" cy="11.9" r="1.4" fill="currentColor"/></svg>',
     shield: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"><path d="M8 1.8l5 2v4.1c0 3.2-2.2 5.4-5 6.3-2.8-.9-5-3.1-5-6.3V3.8l5-2z"/><path d="M5.8 8.2l1.5 1.5 3-3.1" stroke-linecap="round"/></svg>',
+    importCode: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 4.2A1.2 1.2 0 0 1 3.4 3h3l1.3 1.4h4.9a1.2 1.2 0 0 1 1.2 1.2v6.2a1.2 1.2 0 0 1-1.2 1.2H3.4a1.2 1.2 0 0 1-1.2-1.2V4.2z"/><path d="M8 10.6V6.8"/><polyline points="6.2,8.4 8,6.6 9.8,8.4"/></svg>',
     exit: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M6.2 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h2.7"/><polyline points="10.2,5 13.5,8 10.2,11"/><line x1="6.5" y1="8" x2="13.2" y2="8"/></svg>',
     prev: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="10,3.5 5.5,8 10,12.5"/></svg>',
     next: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6,3.5 10.5,8 6,12.5"/></svg>',
@@ -171,6 +172,7 @@
       this.settingsOpen = false;
       this.quickOpenOpen = false;
       this.bookshelf = [];
+      this.customCodeBank = null;
       this._qoItems = [];
       this._qoSelectedIndex = 0;
       this._qoSearching = false;
@@ -242,17 +244,28 @@
       this.els.commandText = cmdText;
 
       const tbRight = createEl('div', 'ide-titlebar-right');
+      this.els.btnImportCode = createSvgButton('ide-icon-btn', ICONS.importCode, '导入本地真实代码文件作为背景代码库（支持多选）');
       this.els.btnToggleSidebar = createSvgButton('ide-icon-btn', ICONS.sidebar, '切换左侧文件树 (Ctrl+B)');
       this.els.btnToggleTerminal = createSvgButton('ide-icon-btn', ICONS.terminal, '切换底部终端 (Ctrl+`)');
       this.els.btnToggleSettings = createSvgButton('ide-icon-btn', ICONS.sliders, '快速外观与阅读设置');
       this.els.btnBoss = createSvgButton('ide-icon-btn', ICONS.shield, '老板键：一键切换纯业务代码 (Alt+H 或双击 Esc)');
       this.els.btnRestore = createSvgButton('ide-icon-btn', ICONS.exit, '关闭伪装，恢复原网页 (Alt+Shift+I)');
 
+      // 隐藏的本地源码文件选择器（位于页面 Shadow DOM 内，避免浏览器弹窗失焦关闭）
+      const codeFileInput = createEl('input');
+      codeFileInput.type = 'file';
+      codeFileInput.multiple = true;
+      codeFileInput.accept = '.ts,.tsx,.js,.jsx,.mjs,.cjs,.py,.java,.go,.rs,.c,.cpp,.h,.hpp,.cs,.php,.rb,.kt,.swift,.vue,.svelte,.sql,.sh,.txt';
+      codeFileInput.style.display = 'none';
+      this.els.codeFileInput = codeFileInput;
+
+      tbRight.appendChild(this.els.btnImportCode);
       tbRight.appendChild(this.els.btnToggleSidebar);
       tbRight.appendChild(this.els.btnToggleTerminal);
       tbRight.appendChild(this.els.btnToggleSettings);
       tbRight.appendChild(this.els.btnBoss);
       tbRight.appendChild(this.els.btnRestore);
+      tbRight.appendChild(codeFileInput);
 
       titlebar.appendChild(tbLeft);
       titlebar.appendChild(tbCenter);
@@ -737,6 +750,32 @@
       });
       pop.appendChild(togglesGroup);
 
+      // 6.5 本地自定义背景代码库
+      const customGroup = createEl('div', 'ide-setting-group');
+      const customLbl = createEl('div', 'ide-setting-label');
+      customLbl.appendChild(createEl('span', '', '背景代码库（导入自己真实代码）'));
+      const customVal = createEl('span', 'ide-setting-val', '内置代码库');
+      customLbl.appendChild(customVal);
+      customGroup.appendChild(customLbl);
+
+      const customSeg = createEl('div', 'ide-seg-group');
+      const btnPopImport = createEl('button', 'ide-seg-btn is-active', '导入本地代码文件…');
+      btnPopImport.type = 'button';
+      btnPopImport.addEventListener('click', () => this.openCustomCodePicker());
+      const btnPopClear = createEl('button', 'ide-seg-btn', '恢复内置库');
+      btnPopClear.type = 'button';
+      btnPopClear.style.display = 'none';
+      btnPopClear.addEventListener('click', () => {
+        if (this.callbacks.onClearCustomCode) this.callbacks.onClearCustomCode();
+      });
+      customSeg.appendChild(btnPopImport);
+      customSeg.appendChild(btnPopClear);
+      customGroup.appendChild(customSeg);
+      pop.appendChild(customGroup);
+
+      this.els.popCustomCodeVal = customVal;
+      this.els.btnPopClearCustom = btnPopClear;
+
       // 7. 一键还原原网页
       const restoreGroup = createEl('div', 'ide-setting-group');
       const restoreSeg = createEl('div', 'ide-seg-group');
@@ -848,6 +887,30 @@
       });
 
       // 标题栏右侧按钮
+      on(this.els.btnImportCode, 'click', () => this.openCustomCodePicker());
+      on(this.els.codeFileInput, 'change', async () => {
+        const files = this.els.codeFileInput.files;
+        if (!files || files.length === 0) return;
+        const loaded = [];
+        for (let i = 0; i < files.length && i < 15; i += 1) {
+          const f = files[i];
+          if (f.size > 512 * 1024) continue;
+          try {
+            const content = await f.text();
+            loaded.push({ name: f.name, content });
+          } catch (_) {
+            // 忽略单个无法读取的文件
+          }
+        }
+        this.els.codeFileInput.value = '';
+        if (loaded.length === 0) {
+          this.showToast('未读取到有效的文本代码文件');
+          return;
+        }
+        if (this.callbacks.onImportCustomCode) {
+          this.callbacks.onImportCustomCode(loaded);
+        }
+      });
       on(this.els.btnToggleSidebar, 'click', () => {
         this._emitSetting({ showSidebar: !this.settings.showSidebar });
       });
@@ -1274,7 +1337,7 @@
 
     _generateSafeBossDoc() {
       if (NS.CodeWeaver && typeof NS.CodeWeaver.generateBossCode === 'function') {
-        return NS.CodeWeaver.generateBossCode(this.settings.language);
+        return NS.CodeWeaver.generateBossCode(this.settings.language, this.customCodeBank);
       }
       const langMeta = getLangMeta(this.settings.language);
       return {
@@ -1883,6 +1946,32 @@
       const lang = this.settings.language || 'typescript';
       const list = FAKE_TERMINAL_TEMPLATES[lang] || FAKE_TERMINAL_TEMPLATES.typescript;
       list.forEach((item) => this.appendTerminalLog(item.text, item.level));
+    }
+
+    setCustomCodeBank(bank) {
+      this.customCodeBank = bank && Array.isArray(bank.files) && bank.files.length > 0 ? bank : null;
+      const hasCustom = Boolean(this.customCodeBank);
+      if (this.els.btnImportCode) {
+        this.els.btnImportCode.classList.toggle('is-custom-active', hasCustom);
+        this.els.btnImportCode.title = hasCustom
+          ? `已导入 ${this.customCodeBank.files.length} 个本地代码文件（点击重新导入）`
+          : '导入本地真实代码文件作为背景代码库（支持多选）';
+      }
+      if (this.els.popCustomCodeVal) {
+        this.els.popCustomCodeVal.textContent = hasCustom
+          ? `自定义 (${this.customCodeBank.files.length} 文件 · ${this.customCodeBank.totalSnippets || 0} 段)`
+          : '内置代码库';
+      }
+      if (this.els.btnPopClearCustom) {
+        this.els.btnPopClearCustom.style.display = hasCustom ? '' : 'none';
+      }
+    }
+
+    openCustomCodePicker() {
+      if (this.els.codeFileInput) {
+        this.els.codeFileInput.value = '';
+        this.els.codeFileInput.click();
+      }
     }
 
     setBookshelf(list) {

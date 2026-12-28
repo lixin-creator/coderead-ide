@@ -2727,7 +2727,7 @@
     /**
      * 将小说章节编织为高仿真生产级代码视图模型
      */
-    weaveChapter(chapterData, settings) {
+    weaveChapter(chapterData, settings, customCodeBank) {
       const merged = typeof NS.mergeSettings === 'function' ? NS.mergeSettings(settings) : Object.assign({}, settings);
       const langMeta = getLanguageMeta(merged.language);
       const language = langMeta.id;
@@ -2764,6 +2764,119 @@
         poolOrder[j] = tmp;
       }
       let poolCursor = 0;
+
+      // ===== 分支：若用户已导入本地真实代码库且启用，优先使用用户真实代码骨架与片段 =====
+      const customFiles =
+        customCodeBank &&
+        Array.isArray(customCodeBank.files) &&
+        customCodeBank.files.length > 0 &&
+        merged.useCustomCode !== false
+          ? customCodeBank.files
+          : null;
+
+      if (customFiles) {
+        const chosenFile = customFiles[chapterIndex % customFiles.length];
+        const customLang = chosenFile.langId || language;
+        const customLangMeta = getLanguageMeta(customLang);
+        const customBuilder = createDocumentBuilder(customLang);
+
+        const allCustomSnippets = [];
+        for (let fi = 0; fi < customFiles.length; fi += 1) {
+          const snips = Array.isArray(customFiles[fi].snippets) ? customFiles[fi].snippets : [];
+          for (let si = 0; si < snips.length; si += 1) {
+            if (Array.isArray(snips[si]) && snips[si].length > 0) {
+              allCustomSnippets.push(snips[si]);
+            }
+          }
+        }
+
+        const customOrder = allCustomSnippets.map((_, idx) => idx);
+        for (let i = customOrder.length - 1; i > 0; i -= 1) {
+          const j = Math.floor(rng() * (i + 1));
+          const tmp = customOrder[i];
+          customOrder[i] = customOrder[j];
+          customOrder[j] = tmp;
+        }
+        let customCursor = 0;
+
+        if (Array.isArray(chosenFile.headerLines) && chosenFile.headerLines.length > 0) {
+          customBuilder.addCodeBlock(chosenFile.headerLines, 'imports', 'imports & declarations', 'header');
+          customBuilder.addBlank(0);
+        }
+
+        const customTitleLine = `${safeChapter.bookTitle || customLangMeta.projectName} - ${safeChapter.chapterTitle || 'Stage ' + stageTag}`;
+        emitHeaderDoc(customBuilder, customLang, [
+          customTitleLine,
+          `@file ${chosenFile.name}`
+        ]);
+
+        let cpIdx = 0;
+        const maxSnipLines =
+          densityProfile.variant === 'short' ? 4 : densityProfile.variant === 'long' ? 8 : 6;
+        while (cpIdx < paragraphs.length) {
+          const targetMinParas = randInt(rng, densityProfile.minStep, densityProfile.maxStep);
+          const group = [];
+          let groupChars = 0;
+          while (cpIdx < paragraphs.length) {
+            const text = String(paragraphs[cpIdx] || '');
+            group.push({ text, paragraphIndex: cpIdx });
+            groupChars += text.replace(/\s+/g, '').length;
+            cpIdx += 1;
+            const reachedMinParas = group.length >= targetMinParas;
+            const reachedMinChars = groupChars >= densityProfile.minChars;
+            const reachedHardCap = group.length >= densityProfile.maxParagraphs;
+            if ((reachedMinParas && reachedMinChars) || reachedHardCap) {
+              break;
+            }
+          }
+
+          if (weaveMode === 'stealth') {
+            emitStealthNovelGroup(customBuilder, customLang, group, rng, stageTag);
+          } else {
+            emitComfortNovelGroup(customBuilder, customLang, group);
+          }
+          customBuilder.addBlank(1);
+
+          if (allCustomSnippets.length > 0) {
+            const rawSnip = allCustomSnippets[customOrder[customCursor % customOrder.length]];
+            customCursor += 1;
+            const sliced = rawSnip.slice(0, maxSnipLines);
+            customBuilder.addCodeBlock(sliced, 'code_block', sliced[0].trim().slice(0, 48), 'code');
+            customBuilder.addBlank(1);
+          }
+        }
+
+        if (Array.isArray(chosenFile.footerLines) && chosenFile.footerLines.length > 0) {
+          customBuilder.addCodeBlock(chosenFile.footerLines, null, null, 'code');
+        }
+
+        let cNovelLines = 0;
+        for (let i = 0; i < customBuilder.lines.length; i += 1) {
+          const kind = customBuilder.lines[i].kind;
+          if (kind === 'novel' || kind === 'dialogue') cNovelLines += 1;
+        }
+        const cWordCount =
+          typeof safeChapter.wordCount === 'number'
+            ? safeChapter.wordCount
+            : paragraphs.reduce((acc, p) => acc + p.replace(/\s+/g, '').length, 0);
+
+        return {
+          fileName: chosenFile.name,
+          folderPath: chosenFile.folderHint || customLangMeta.folderPrefix,
+          projectName: customCodeBank.projectName || customLangMeta.projectName,
+          language: customLang,
+          chapterTitle: safeChapter.chapterTitle || `Stage ${stageTag}`,
+          bookTitle: safeChapter.bookTitle || customLangMeta.projectName,
+          isCustomCode: true,
+          lines: customBuilder.lines,
+          foldGroups: customBuilder.foldGroups,
+          stats: {
+            totalLines: customBuilder.lines.length,
+            novelLines: cNovelLines,
+            wordCount: cWordCount
+          }
+        };
+      }
 
       const builder = createDocumentBuilder(language);
 
@@ -2876,8 +2989,45 @@
 
     /**
      * 生成 95~120 行纯英文零小说内容的生产级核心后端服务代码（供老板键秒切）
+     * 若用户导入了本地真实代码库，则直接呈现用户真实源码原文，伪装度拉满！
      */
-    generateBossCode(languageId) {
+    generateBossCode(languageId, customCodeBank) {
+      if (customCodeBank && Array.isArray(customCodeBank.files) && customCodeBank.files.length > 0) {
+        const chosen = customCodeBank.files[0];
+        const cLang = chosen.langId || getLanguageMeta(languageId).id;
+        const cMeta = getLanguageMeta(cLang);
+        const bossLines = Array.isArray(chosen.bossLines) && chosen.bossLines.length >= 8 ? chosen.bossLines : null;
+        if (bossLines) {
+          const cBuilder = createDocumentBuilder(cLang);
+          for (let i = 0; i < bossLines.length; i += 1) {
+            const rawLine = bossLines[i];
+            const kind =
+              i < 18 && /^(?:import|from\s+|package\s+|using\s+|#include)/.test(rawLine.trim())
+                ? 'header'
+                : rawLine.trim() === ''
+                  ? 'blank'
+                  : 'code';
+            cBuilder.addCodeLine(rawLine, kind);
+          }
+          return {
+            fileName: chosen.name,
+            folderPath: chosen.folderHint || cMeta.folderPrefix,
+            projectName: customCodeBank.projectName || cMeta.projectName,
+            language: cLang,
+            chapterTitle: chosen.name,
+            bookTitle: customCodeBank.projectName || cMeta.projectName,
+            isCustomCode: true,
+            lines: cBuilder.lines,
+            foldGroups: cBuilder.foldGroups,
+            stats: {
+              totalLines: cBuilder.lines.length,
+              novelLines: 0,
+              wordCount: 0
+            }
+          };
+        }
+      }
+
       const langMeta = getLanguageMeta(languageId);
       const language = langMeta.id;
       const tpl = BOSS_CODE_TEMPLATES[language] || BOSS_CODE_TEMPLATES.typescript;
@@ -2914,6 +3064,126 @@
           novelLines: 0,
           wordCount: 0
         }
+      };
+    },
+
+    /**
+     * 解析用户导入的本地真实代码文件数组 [{ name, content }]，切分为可直接编织的结构化代码库
+     */
+    parseCustomCodeFiles(rawFiles) {
+      if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
+        return null;
+      }
+
+      const MAX_FILES = 15;
+      const MAX_FILE_CHARS = 60000;
+      const MAX_TOTAL_CHARS = 360000;
+      let totalChars = 0;
+      const parsedFiles = [];
+      let totalSnippets = 0;
+
+      const inferLang = (fileName) => {
+        const lower = String(fileName || '').toLowerCase();
+        if (/\.(py|pyw|pyi|rb|sh|bash|yaml|yml|toml)$/i.test(lower)) return 'python';
+        if (/\.(java|kt|kts|cs|cpp|cc|cxx|c|h|hpp|rs|swift|php|scala|groovy)$/i.test(lower)) return 'java';
+        if (/\.go$/i.test(lower)) return 'go';
+        return 'typescript';
+      };
+
+      for (let i = 0; i < rawFiles.length && parsedFiles.length < MAX_FILES; i += 1) {
+        const item = rawFiles[i];
+        if (!item || typeof item.content !== 'string') continue;
+        const name = String(item.name || `module_${i + 1}.ts`).trim().slice(0, 80);
+        const content = item.content.slice(0, MAX_FILE_CHARS);
+        if (!content.trim()) continue;
+        if (totalChars + content.length > MAX_TOTAL_CHARS && parsedFiles.length > 0) break;
+        totalChars += content.length;
+
+        const langId = inferLang(name);
+        const rawLines = content
+          .replace(/\r\n?/g, '\n')
+          .split('\n')
+          .map((l) => l.replace(/\t/g, '  ').replace(/\s+$/, ''));
+
+        const cleanLines = rawLines.filter((l) => l.length <= 180);
+        if (cleanLines.length < 3) continue;
+
+        const headerLines = [];
+        let headerEnd = 0;
+        for (let k = 0; k < Math.min(24, cleanLines.length); k += 1) {
+          const t = cleanLines[k].trim();
+          if (!t) {
+            if (headerLines.length >= 6) {
+              headerEnd = k + 1;
+              break;
+            }
+            continue;
+          }
+          headerLines.push(cleanLines[k]);
+          headerEnd = k + 1;
+          if (headerLines.length >= 14) break;
+        }
+
+        const snippets = [];
+        let buf = [];
+        const flushBuf = () => {
+          if (buf.length === 0) return;
+          const hasRealCode = buf.some((l) => {
+            const tr = l.trim();
+            return tr && !/^(\/\/|\/\*|\*|#|"""|''')/.test(tr);
+          });
+          if (hasRealCode && buf.length >= 2) {
+            for (let s = 0; s < buf.length; s += 8) {
+              const chunk = buf.slice(s, s + 8);
+              if (chunk.length >= 2) {
+                snippets.push(chunk);
+              }
+            }
+          }
+          buf = [];
+        };
+
+        for (let k = headerEnd; k < cleanLines.length; k += 1) {
+          const line = cleanLines[k];
+          if (!line.trim()) {
+            flushBuf();
+          } else {
+            buf.push(line);
+            if (buf.length >= 9) flushBuf();
+          }
+        }
+        flushBuf();
+
+        if (snippets.length === 0) {
+          const nonEmpty = cleanLines.filter((l) => l.trim().length > 0);
+          for (let s = 0; s < nonEmpty.length; s += 5) {
+            const chunk = nonEmpty.slice(s, s + 5);
+            if (chunk.length >= 2) snippets.push(chunk);
+          }
+        }
+
+        const nonEmptyTail = cleanLines.filter((l) => l.trim().length > 0);
+        const footerLines = nonEmptyTail.slice(-4);
+        const bossLines = cleanLines.slice(0, 130);
+
+        totalSnippets += snippets.length;
+        parsedFiles.push({
+          name,
+          langId,
+          headerLines: headerLines.slice(0, 16),
+          snippets: snippets.slice(0, 60),
+          footerLines,
+          bossLines
+        });
+      }
+
+      if (parsedFiles.length === 0) return null;
+
+      return {
+        files: parsedFiles,
+        totalSnippets,
+        projectName: 'local-workspace',
+        updatedAt: Date.now()
       };
     }
   };

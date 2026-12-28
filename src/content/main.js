@@ -23,6 +23,7 @@
   let settings = NS.mergeSettings ? NS.mergeSettings() : Object.assign({}, NS.DEFAULT_SETTINGS);
   let progressMap = {};
   let bookshelf = [];
+  let customCodeBank = null;
   let activeAdapter = null;
   let isMounted = false;
   let ideVisible = false;
@@ -377,7 +378,7 @@
       return null;
     }
     const enriched = enrichChapterIndex(chapter, currentCatalog);
-    return NS.CodeWeaver.weaveChapter(enriched, settings);
+    return NS.CodeWeaver.weaveChapter(enriched, settings, customCodeBank);
   }
 
   /**
@@ -560,12 +561,15 @@
         onSearchBooks: (query) => searchBooksViaBackground(query),
         onOpenBook: (item) => openBookFromQuickOpen(item),
         onRemoveShelfItem: (item) => removeBookshelfItem(item),
+        onImportCustomCode: (files) => handleImportCustomCode(files),
+        onClearCustomCode: () => handleClearCustomCode(),
         onScrollProgress: (_pct, scrollTop, maxScroll) => {
           const ratio = maxScroll > 0 ? scrollTop / maxScroll : 0;
           scheduleSaveProgress(ratio);
         }
       });
       renderer.setBookshelf(bookshelf);
+      renderer.setCustomCodeBank(customCodeBank);
 
       if (!popstateBound) {
         popstateBound = true;
@@ -666,6 +670,7 @@
 
     renderer.applySettings(settings);
     renderer.setBookshelf(bookshelf);
+    renderer.setCustomCodeBank(customCodeBank);
     currentWovenDoc = weaveCurrentChapter(currentChapter);
     renderer.renderChapter(currentChapter, currentWovenDoc, currentCatalog);
     recordToBookshelf(currentChapter);
@@ -1004,6 +1009,16 @@
           return false;
         }
 
+        if (msg.type === 'OPEN_CUSTOM_CODE_PICKER') {
+          if (isIdeCurrentlyActive() && renderer) {
+            renderer.openCustomCodePicker();
+            sendResponse({ ok: true });
+          } else {
+            sendResponse({ ok: false, reason: 'ide_not_active' });
+          }
+          return false;
+        }
+
         if (msg.type === 'NAV_CHAPTER' || msg.type === 'NAVIGATE_CHAPTER') {
           const dir = msg.direction === 'prev' ? 'prev' : 'next';
           if (!isIdeCurrentlyActive()) {
@@ -1022,14 +1037,71 @@
 
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
       chrome.storage.onChanged.addListener((changes, areaName) => {
-        if (areaName !== 'local' || !changes[NS.STORAGE_KEY]) return;
-        const prev = settings;
-        const next = NS.mergeSettings
-          ? NS.mergeSettings(changes[NS.STORAGE_KEY].newValue)
-          : Object.assign({}, NS.DEFAULT_SETTINGS, changes[NS.STORAGE_KEY].newValue || {});
-        settings = next;
-        applySettingsDiff(prev, next);
+        if (areaName !== 'local') return;
+        const customKey = NS.CUSTOM_CODE_KEY || 'coderead_ide_custom_code_v1';
+        if (changes[customKey]) {
+          const val = changes[customKey].newValue;
+          customCodeBank = val && Array.isArray(val.files) && val.files.length > 0 ? val : null;
+          refreshAfterCustomCodeChange();
+        }
+        if (changes[NS.STORAGE_KEY]) {
+          const prev = settings;
+          const next = NS.mergeSettings
+            ? NS.mergeSettings(changes[NS.STORAGE_KEY].newValue)
+            : Object.assign({}, NS.DEFAULT_SETTINGS, changes[NS.STORAGE_KEY].newValue || {});
+          settings = next;
+          applySettingsDiff(prev, next);
+        }
       });
+    }
+  }
+
+  function refreshAfterCustomCodeChange() {
+    if (!isMounted || !renderer) return;
+    renderer.setCustomCodeBank(customCodeBank);
+    if (!currentChapter) return;
+    const savedRatio = renderer.getScrollRatio();
+    currentWovenDoc = weaveCurrentChapter(currentChapter);
+    if (bossMode) {
+      renderer.bossDoc = renderer._generateSafeBossDoc();
+      renderer._renderDocument(renderer.bossDoc, true);
+      renderer._renderChrome(renderer.bossDoc, true);
+      renderer._renderSidebarTree();
+    } else {
+      renderer.renderChapter(currentChapter, currentWovenDoc, currentCatalog);
+      renderer.setScrollRatio(savedRatio);
+    }
+    updateTabDisguise();
+  }
+
+  async function handleImportCustomCode(rawFiles) {
+    if (!NS.CodeWeaver || typeof NS.CodeWeaver.parseCustomCodeFiles !== 'function') return;
+    const parsed = NS.CodeWeaver.parseCustomCodeFiles(rawFiles);
+    if (!parsed || !parsed.files || parsed.files.length === 0) {
+      if (renderer) renderer.showToast('所选文件未提取到有效代码行，请换常规源码文件重试');
+      return;
+    }
+    const customKey = NS.CUSTOM_CODE_KEY || 'coderead_ide_custom_code_v1';
+    customCodeBank = parsed;
+    await storageSet({ [customKey]: parsed });
+    if (settings.useCustomCode === false) {
+      await updateSettingsAndPersist({ useCustomCode: true });
+    }
+    refreshAfterCustomCodeChange();
+    if (renderer) {
+      renderer.showToast(`已导入 ${parsed.files.length} 个本地代码文件（${parsed.totalSnippets} 段），已实时生效`);
+      renderer.appendTerminalLog(`workspace: mounted ${parsed.files.length} local source file(s)`, 'ok');
+    }
+  }
+
+  async function handleClearCustomCode() {
+    const customKey = NS.CUSTOM_CODE_KEY || 'coderead_ide_custom_code_v1';
+    customCodeBank = null;
+    await storageSet({ [customKey]: null });
+    refreshAfterCustomCodeChange();
+    if (renderer) {
+      renderer.showToast('已恢复内置代码库');
+      renderer.appendTerminalLog('workspace: restored built-in code templates', 'info');
     }
   }
 
@@ -1131,7 +1203,8 @@
   function ensureStorageLoaded() {
     if (!storageReadyPromise) {
       const shelfKey = NS.SHELF_KEY || 'coderead_ide_bookshelf_v1';
-      storageReadyPromise = storageGet([NS.STORAGE_KEY, NS.PROGRESS_KEY, shelfKey]).then((stored) => {
+      const customKey = NS.CUSTOM_CODE_KEY || 'coderead_ide_custom_code_v1';
+      storageReadyPromise = storageGet([NS.STORAGE_KEY, NS.PROGRESS_KEY, shelfKey, customKey]).then((stored) => {
         settings = NS.mergeSettings
           ? NS.mergeSettings(stored[NS.STORAGE_KEY])
           : Object.assign({}, NS.DEFAULT_SETTINGS, stored[NS.STORAGE_KEY] || {});
@@ -1139,6 +1212,8 @@
           ? stored[NS.PROGRESS_KEY]
           : {};
         bookshelf = Array.isArray(stored[shelfKey]) ? stored[shelfKey] : [];
+        const rawCustom = stored[customKey];
+        customCodeBank = rawCustom && Array.isArray(rawCustom.files) && rawCustom.files.length > 0 ? rawCustom : null;
       });
     }
     return storageReadyPromise;
