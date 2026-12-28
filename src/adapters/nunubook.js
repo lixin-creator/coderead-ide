@@ -12,8 +12,10 @@
 
   const NS = (root.__IDE_READER__ = root.__IDE_READER__ || {});
 
-  const CHAPTER_PATH_RE = /^\/[^/]+\/(\d+)\/(\d+)\.html$/i;
-  const INDEX_PATH_RE = /^\/[^/]+\/(\d+)\/?(?:index\.html)?$/i;
+  // 兼容纯数字 bookId（/zhentantuili/4553/205700.html）与拼音/字母 slug（/lishi/datangmingyue/587513.html）
+  const CHAPTER_PATH_RE = /^\/(?:[^/]+\/)*([^/]+)\/(\d+)\.html$/i;
+  const INDEX_PATH_RE = /^\/(?:[^/]+\/)+([^/]+)\/?(?:index\.html)?$/i;
+  const NUMERIC_ID_RE = /^\d+$/;
   const DOMAIN_RE = /(^|\.)nunubook\.com$/i;
 
   const CHAPTER_CACHE_MAX = 30;
@@ -170,7 +172,17 @@
     if (!doc || !doc.querySelectorAll) return meta;
     const scripts = doc.querySelectorAll('script');
     for (let i = 0; i < scripts.length; i += 1) {
-      const code = scripts[i].textContent || '';
+      const scriptEl = scripts[i];
+      const src = scriptEl.getAttribute ? scriptEl.getAttribute('src') || '' : '';
+      if (src && !meta.bookId) {
+        const srcId = src.match(/[?&](?:id|article_?id|book_?id)=(\d+)/i);
+        if (srcId) meta.bookId = srcId[1];
+      }
+      if (src && !meta.chapterId) {
+        const srcZid = src.match(/[?&](?:zid|chapter_?id)=(\d+)/i);
+        if (srcZid) meta.chapterId = srcZid[1];
+      }
+      const code = scriptEl.textContent || '';
       if (!code || code.length > 50000) continue;
 
       if (!meta.bookId) {
@@ -614,7 +626,13 @@
       const indexUrl = resolveIndexUrl(doc, normalizedUrl, urlIds.derivedIndexUrl);
       const indexIds = indexUrl ? parseIdsFromUrl(indexUrl) : { bookId: '' };
 
-      const bookId = urlIds.bookId || scriptMeta.bookId || indexIds.bookId || '';
+      // 目录分页 API (pages.php?id=...) 强依赖纯数字 article_id，因此当 URL 为拼音 slug 时必须优先取内联脚本的数字 ID
+      const numericBookId =
+        (NUMERIC_ID_RE.test(scriptMeta.bookId) && scriptMeta.bookId) ||
+        (NUMERIC_ID_RE.test(urlIds.bookId) && urlIds.bookId) ||
+        (NUMERIC_ID_RE.test(indexIds.bookId) && indexIds.bookId) ||
+        '';
+      const bookId = numericBookId || urlIds.bookId || scriptMeta.bookId || indexIds.bookId || '';
       const chapterId = urlIds.chapterId || scriptMeta.chapterId || '';
 
       // 1. 章节标题

@@ -2196,12 +2196,12 @@
 
   function getDensityProfile(density) {
     if (density === 'low') {
-      return { minStep: 4, maxStep: 5, variant: 'compact' };
+      return { minStep: 4, maxStep: 5, minChars: 340, maxParagraphs: 10, variant: 'compact' };
     }
     if (density === 'high') {
-      return { minStep: 1, maxStep: 2, variant: 'extended' };
+      return { minStep: 1, maxStep: 2, minChars: 110, maxParagraphs: 4, variant: 'extended' };
     }
-    return { minStep: 2, maxStep: 3, variant: 'standard' };
+    return { minStep: 2, maxStep: 3, minChars: 210, maxParagraphs: 7, variant: 'standard' };
   }
 
   // ==================== 老板键纯英文生产级代码库（每种严格 104~116 行，满足 95~120 行要求） ====================
@@ -2793,14 +2793,24 @@
       builder.addCodeBlock(scaffold.fnPreamble, null, null, 'code');
       builder.addBlank(1);
 
-      // 5. 按密度规划将小说段落分组，与逼真业务代码块交错编织
+      // 5. 按「段落数 + 累计正文字数」双阈值规划分组，避免短对话被假代码频繁打断
       let pIdx = 0;
       while (pIdx < paragraphs.length) {
-        const step = randInt(rng, densityProfile.minStep, densityProfile.maxStep);
+        const targetMinParas = randInt(rng, densityProfile.minStep, densityProfile.maxStep);
         const group = [];
-        for (let k = 0; k < step && pIdx < paragraphs.length; k += 1) {
-          group.push({ text: paragraphs[pIdx], paragraphIndex: pIdx });
+        let groupChars = 0;
+        while (pIdx < paragraphs.length) {
+          const text = String(paragraphs[pIdx] || '');
+          group.push({ text, paragraphIndex: pIdx });
+          groupChars += text.replace(/\s+/g, '').length;
           pIdx += 1;
+
+          const reachedMinParas = group.length >= targetMinParas;
+          const reachedMinChars = groupChars >= densityProfile.minChars;
+          const reachedHardCap = group.length >= densityProfile.maxParagraphs;
+          if ((reachedMinParas && reachedMinChars) || reachedHardCap) {
+            break;
+          }
         }
 
         if (weaveMode === 'stealth') {

@@ -1,6 +1,7 @@
 /**
- * CodeRead IDE — Popup 控制面板逻辑
- * 负责读取与写入 chrome.storage.local，并与当前激活标签页内容脚本进行毫秒级双向通信。
+ * CodeRead IDE — Popup 全网控制面板逻辑 (v1.1.0)
+ * 负责读取与写入 chrome.storage.local、管理站点白名单（一键启用/强制接管/停用本站），
+ * 并与当前激活标签页内容脚本进行毫秒级双向通信。
  */
 (function () {
   'use strict';
@@ -21,8 +22,13 @@
     enabledLabel: document.getElementById('enabledLabel'),
     statusBanner: document.getElementById('statusBanner'),
     statusMain: document.getElementById('statusMain'),
-    demoLink: document.getElementById('demoLink'),
+    statusSub: document.getElementById('statusSub'),
     fakeFilePill: document.getElementById('fakeFilePill'),
+    btnEnableSite: document.getElementById('btnEnableSite'),
+    btnForcePage: document.getElementById('btnForcePage'),
+    btnDisableSite: document.getElementById('btnDisableSite'),
+    btnReloadTab: document.getElementById('btnReloadTab'),
+    demoLink: document.getElementById('demoLink'),
     btnBoss: document.getElementById('btnBoss'),
     bossBtnText: document.getElementById('bossBtnText'),
     btnPrevChapter: document.getElementById('btnPrevChapter'),
@@ -48,22 +54,75 @@
   let currentSettings = NS.mergeSettings();
   let activeTabId = null;
   let activeTabUrl = '';
+  let noticeMessage = '';
+  let actionBusy = false;
+
   let pageState = {
+    connected: false,
     supported: false,
-    isChapterPage: false,
+    active: false,
+    siteAutoEnabled: false,
+    hostname: '',
+    adapterName: null,
     bossMode: false,
     bookTitle: '',
     chapterTitle: '',
-    fakeFileName: '',
+    fileName: '',
     hasPrev: false,
     hasNext: false,
     prevUrl: '',
     nextUrl: ''
   };
 
-  function isNunubookUrl(url) {
-    if (!url || typeof url !== 'string') return false;
-    return /^https?:\/\/(www\.|m\.)?nunubook\.com\//i.test(url);
+  function isRestrictedBrowserUrl(url) {
+    if (!url || typeof url !== 'string') return true;
+    const lower = url.trim().toLowerCase();
+    if (
+      lower.startsWith('chrome://') ||
+      lower.startsWith('edge://') ||
+      lower.startsWith('chrome-extension://') ||
+      lower.startsWith('extension://') ||
+      lower.startsWith('about:') ||
+      lower.startsWith('devtools://') ||
+      lower.startsWith('view-source:')
+    ) {
+      return true;
+    }
+    if (
+      /^https?:\/\/chrome\.google\.com\/webstore\b/i.test(lower) ||
+      /^https?:\/\/chromewebstore\.google\.com\b/i.test(lower) ||
+      /^https?:\/\/microsoftedge\.microsoft\.com\/addons\b/i.test(lower)
+    ) {
+      return true;
+    }
+    return !/^(https?|file):\/\//i.test(lower);
+  }
+
+  function extractDisplayHost(url, fallbackHost) {
+    const host = fallbackHost || (() => {
+      if (!url) return '';
+      try {
+        const parsed = new URL(url);
+        if (parsed.protocol === 'file:') return '本地文件';
+        return parsed.hostname || '';
+      } catch (_) {
+        return '';
+      }
+    })();
+    if (!host) return '当前网页';
+    return host.replace(/^www\./i, '');
+  }
+
+  function formatReadingLabel(bookTitle, chapterTitle, hostLabel) {
+    const book = (bookTitle || '').trim();
+    const chapter = (chapterTitle || '').trim();
+    if (book && chapter) {
+      const cleanBook = book.replace(/^《|》$/g, '');
+      return `《${cleanBook}》· ${chapter}`;
+    }
+    if (chapter) return chapter;
+    if (book) return `《${book.replace(/^《|》$/g, '')}》`;
+    return `${hostLabel} · IDE 阅读中`;
   }
 
   function updateRangeProgress(inputEl) {
@@ -99,7 +158,7 @@
     const res = await sendToCurrentTab({ type: 'UPDATE_SETTINGS', patch });
     if (res && typeof res === 'object') {
       absorbPageState(res);
-      renderPageStatus();
+      renderSettingsUI();
     }
   }
 
@@ -248,104 +307,194 @@
     // 标签页伪装下拉
     els.tabDisguiseSelect.value = s.tabDisguise || 'auto';
 
-    // 更新状态栏的暂停/激活显示
+    // 更新状态横幅与快捷动作
     renderPageStatus();
   }
 
   function absorbPageState(data) {
     if (!data || typeof data !== 'object') return;
-    const ch = data.chapter && typeof data.chapter === 'object' ? data.chapter : {};
+    pageState.connected = true;
 
     if (typeof data.supported === 'boolean') pageState.supported = data.supported;
-    if (typeof data.isChapterPage === 'boolean') {
-      pageState.isChapterPage = data.isChapterPage;
-      if (data.isChapterPage) pageState.supported = true;
-    } else if (typeof data.active === 'boolean' && data.active) {
-      pageState.isChapterPage = true;
-      pageState.supported = true;
-    }
-
+    if (typeof data.active === 'boolean') pageState.active = data.active;
+    if (typeof data.siteAutoEnabled === 'boolean') pageState.siteAutoEnabled = data.siteAutoEnabled;
+    if (typeof data.hostname === 'string') pageState.hostname = data.hostname;
+    if ('adapterName' in data) pageState.adapterName = data.adapterName;
     if (typeof data.bossMode === 'boolean') pageState.bossMode = data.bossMode;
-    if (typeof data.isBossMode === 'boolean') pageState.bossMode = data.isBossMode;
 
-    pageState.bookTitle = data.bookTitle || ch.bookTitle || pageState.bookTitle || '';
-    pageState.chapterTitle = data.chapterTitle || ch.chapterTitle || ch.title || pageState.chapterTitle || '';
-    pageState.fakeFileName = data.fakeFileName || ch.fakeFileName || pageState.fakeFileName || '';
-
-    const prevUrl = data.prevUrl || ch.prevUrl || '';
-    const nextUrl = data.nextUrl || ch.nextUrl || '';
-    if (prevUrl) pageState.prevUrl = prevUrl;
-    if (nextUrl) pageState.nextUrl = nextUrl;
-
-    if (typeof data.hasPrev === 'boolean') {
-      pageState.hasPrev = data.hasPrev;
-    } else if (prevUrl) {
-      pageState.hasPrev = true;
+    if ('bookTitle' in data) pageState.bookTitle = data.bookTitle || '';
+    if ('chapterTitle' in data) pageState.chapterTitle = data.chapterTitle || '';
+    if ('fileName' in data || 'fakeFileName' in data) {
+      pageState.fileName = data.fileName || data.fakeFileName || '';
     }
-
-    if (typeof data.hasNext === 'boolean') {
-      pageState.hasNext = data.hasNext;
-    } else if (nextUrl) {
-      pageState.hasNext = true;
-    }
+    if ('prevUrl' in data) pageState.prevUrl = data.prevUrl || '';
+    if ('nextUrl' in data) pageState.nextUrl = data.nextUrl || '';
+    if (typeof data.hasPrev === 'boolean') pageState.hasPrev = data.hasPrev;
+    if (typeof data.hasNext === 'boolean') pageState.hasNext = data.hasNext;
 
     if (data.settings && typeof data.settings === 'object') {
       currentSettings = NS.mergeSettings(data.settings);
     }
   }
 
-  function renderPageStatus() {
-    const canOperate = pageState.isChapterPage && currentSettings.enabled;
-
-    els.demoLink.classList.add('hidden');
+  function hideAllStatusActions() {
     els.fakeFilePill.classList.add('hidden');
+    els.btnEnableSite.classList.add('hidden');
+    els.btnForcePage.classList.add('hidden');
+    els.btnDisableSite.classList.add('hidden');
+    els.btnReloadTab.classList.add('hidden');
+    els.demoLink.classList.add('hidden');
+  }
 
-    if (pageState.isChapterPage) {
-      const labelParts = [pageState.bookTitle, pageState.chapterTitle].filter(Boolean);
-      const displayText = labelParts.length > 0 ? labelParts.join(' · ') : '已连接努努书坊小说章节页';
+  function setStatusActionBusy(busy) {
+    actionBusy = busy;
+    els.btnEnableSite.disabled = busy;
+    els.btnForcePage.disabled = busy;
+    els.btnDisableSite.disabled = busy;
+  }
 
-      if (!currentSettings.enabled) {
-        els.statusBanner.dataset.status = 'paused';
-        els.statusMain.textContent = `已暂停伪装 · ${displayText}`;
-      } else if (pageState.bossMode) {
+  function renderPageStatus() {
+    hideAllStatusActions();
+
+    const hostLabel = extractDisplayHost(activeTabUrl, pageState.hostname);
+
+    if (noticeMessage) {
+      els.statusSub.textContent = noticeMessage;
+      els.statusSub.classList.remove('hidden');
+    } else {
+      els.statusSub.textContent = '';
+      els.statusSub.classList.add('hidden');
+    }
+
+    if (!pageState.connected) {
+      if (isRestrictedBrowserUrl(activeTabUrl)) {
+        // 状态 4：浏览器内部页（不可注入）
+        els.statusBanner.dataset.status = 'unsupported';
+        els.statusMain.textContent = '当前系统页面不支持注入';
+        els.statusMain.title = '浏览器内部设置页或应用商店不允许扩展脚本注入';
+        els.demoLink.classList.remove('hidden');
+      } else {
+        // 普通网页但在扩展刚加载后尚未刷新
+        els.statusBanner.dataset.status = 'idle';
+        els.statusMain.textContent = `${hostLabel} · 刷新页面后可启用`;
+        els.statusMain.title = '此页面在扩展加载前已打开，刷新后即可一键启用 IDE 伪装';
+        els.btnReloadTab.classList.remove('hidden');
+      }
+    } else if (pageState.active) {
+      // 状态 1：当前页正在 IDE 阅读中
+      const readingText = formatReadingLabel(pageState.bookTitle, pageState.chapterTitle, hostLabel);
+
+      if (pageState.bossMode) {
         els.statusBanner.dataset.status = 'boss';
-        els.statusMain.textContent = `老板键隐身中（纯业务代码）`;
+        els.statusMain.textContent = '老板键隐身中（纯业务代码）';
       } else {
         els.statusBanner.dataset.status = 'active';
-        els.statusMain.textContent = displayText;
+        els.statusMain.textContent = readingText;
       }
-      els.statusMain.title = displayText;
+      els.statusMain.title = readingText;
 
-      if (pageState.fakeFileName) {
-        els.fakeFilePill.textContent = pageState.fakeFileName;
-        els.fakeFilePill.title = `当前伪装文件：${pageState.fakeFileName}`;
+      if (pageState.fileName) {
+        els.fakeFilePill.textContent = pageState.fileName;
+        els.fakeFilePill.title = `当前伪装文件：${pageState.fileName}`;
         els.fakeFilePill.classList.remove('hidden');
       }
-    } else if (isNunubookUrl(activeTabUrl)) {
-      els.statusBanner.dataset.status = 'paused';
-      els.statusMain.textContent = '请进入任意小说章节正文页启用伪装';
-      els.statusMain.title = '当前处于努努书坊目录或首页，请打开任意小说章节正文页';
-      els.demoLink.classList.remove('hidden');
+      els.btnDisableSite.classList.remove('hidden');
+    } else if (pageState.siteAutoEnabled) {
+      // 状态 3：当前网站已开启自动识别，但当前处于首页/目录页或总开关暂停
+      if (!currentSettings.enabled) {
+        els.statusBanner.dataset.status = 'paused';
+        els.statusMain.textContent = `${hostLabel} · 全局已暂停`;
+        els.statusMain.title = '打开右上角总开关即可恢复当前网站的 IDE 伪装';
+      } else {
+        els.statusBanner.dataset.status = 'standby';
+        els.statusMain.textContent = `${hostLabel} · 进入章节自动变身`;
+        els.statusMain.title = '当前为首页或目录页，点开任意正文/章节会自动切换为 IDE 界面';
+      }
+      els.btnForcePage.classList.remove('hidden');
+      els.btnDisableSite.classList.remove('hidden');
     } else {
+      // 状态 2：当前网站尚未启用伪装
       els.statusBanner.dataset.status = 'idle';
-      els.statusMain.textContent = '请打开努努书坊小说章节页，或点击体验';
-      els.statusMain.title = '支持 nunubook.com 桌面与移动版小说章节页';
-      els.demoLink.classList.remove('hidden');
+      els.statusMain.textContent = `${hostLabel} · 未启用`;
+      els.statusMain.title = `点击右侧按钮即可在 ${hostLabel} 启用 IDE 伪装并自动记住本站`;
+      els.btnEnableSite.classList.remove('hidden');
     }
 
     // 快捷动作按钮状态
+    const canOperate = Boolean(pageState.connected && pageState.active && currentSettings.enabled);
     els.btnBoss.disabled = !canOperate;
     els.btnBoss.classList.toggle('is-boss', canOperate && pageState.bossMode);
     els.bossBtnText.textContent = pageState.bossMode ? '退出纯代码视图' : '老板键 · 切纯代码';
 
-    const allowChapterAction = pageState.isChapterPage;
-    els.btnPrevChapter.disabled = !(allowChapterAction && (pageState.hasPrev || Boolean(pageState.prevUrl)));
-    els.btnNextChapter.disabled = !(allowChapterAction && (pageState.hasNext || Boolean(pageState.nextUrl)));
+    els.btnPrevChapter.disabled = !(canOperate && (pageState.hasPrev || Boolean(pageState.prevUrl)));
+    els.btnNextChapter.disabled = !(canOperate && (pageState.hasNext || Boolean(pageState.nextUrl)));
   }
 
   function bindEvents() {
     els.toggleEnabled.addEventListener('change', () => {
+      noticeMessage = '';
       applyPatch({ enabled: els.toggleEnabled.checked });
+    });
+
+    els.btnEnableSite.addEventListener('click', async () => {
+      if (actionBusy) return;
+      noticeMessage = '';
+      setStatusActionBusy(true);
+      try {
+        const res = await sendToCurrentTab({ type: 'ENABLE_SITE' });
+        if (res && typeof res === 'object') {
+          absorbPageState(res);
+          if (!res.ok && res.reason === 'no_content') {
+            noticeMessage = '当前页面未检测到可读正文';
+          }
+          renderSettingsUI();
+        }
+      } finally {
+        setStatusActionBusy(false);
+      }
+    });
+
+    els.btnForcePage.addEventListener('click', async () => {
+      if (actionBusy) return;
+      noticeMessage = '';
+      setStatusActionBusy(true);
+      try {
+        const res = await sendToCurrentTab({ type: 'FORCE_CURRENT_PAGE' });
+        if (res && typeof res === 'object') {
+          absorbPageState(res);
+          if (!res.ok && res.reason === 'no_content') {
+            noticeMessage = '当前页面未检测到可读正文';
+          }
+          renderSettingsUI();
+        }
+      } finally {
+        setStatusActionBusy(false);
+      }
+    });
+
+    els.btnDisableSite.addEventListener('click', async () => {
+      if (actionBusy) return;
+      noticeMessage = '';
+      setStatusActionBusy(true);
+      try {
+        const res = await sendToCurrentTab({ type: 'DISABLE_SITE' });
+        if (res && typeof res === 'object') {
+          absorbPageState(res);
+          renderSettingsUI();
+        }
+      } finally {
+        setStatusActionBusy(false);
+      }
+    });
+
+    els.btnReloadTab.addEventListener('click', async () => {
+      if (typeof activeTabId !== 'number') return;
+      try {
+        await chrome.tabs.reload(activeTabId);
+        window.close();
+      } catch (_) {
+        // 忽略刷新异常
+      }
     });
 
     els.btnBoss.addEventListener('click', async () => {
@@ -454,7 +603,7 @@
       // 忽略查询异常
     }
 
-    if (typeof activeTabId === 'number') {
+    if (typeof activeTabId === 'number' && !isRestrictedBrowserUrl(activeTabUrl)) {
       const stateRes = await sendToCurrentTab({ type: 'GET_STATE' });
       if (stateRes && typeof stateRes === 'object') {
         absorbPageState(stateRes);

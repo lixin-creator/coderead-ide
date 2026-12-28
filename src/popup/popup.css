@@ -14,6 +14,7 @@
   --accent-glow: rgba(56, 152, 255, 0.28);
   --success: #3fb950;
   --warning: #d29922;
+  --idle-slate: #64748b;
   --danger: #f85149;
   --radius-sm: 6px;
   --radius-md: 8px;
@@ -167,17 +168,17 @@ body {
   background: #ffffff;
 }
 
-/* 状态栏 */
+/* 状态栏（4 种状态：active / idle / standby / unsupported + boss / paused） */
 .status-banner {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 6px 9px;
+  padding: 6px 8px 6px 9px;
   border-radius: var(--radius-md);
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
-  min-height: 30px;
+  min-height: 32px;
 }
 
 .status-dot {
@@ -185,7 +186,7 @@ body {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--text-muted);
+  background: var(--idle-slate);
   transition: background 0.18s ease, box-shadow 0.18s ease;
 }
 
@@ -199,14 +200,27 @@ body {
   box-shadow: 0 0 0 3px rgba(56, 152, 255, 0.22);
 }
 
+.status-banner[data-status='standby'] .status-dot,
 .status-banner[data-status='paused'] .status-dot {
   background: var(--warning);
   box-shadow: 0 0 0 3px rgba(210, 153, 34, 0.18);
 }
 
+.status-banner[data-status='idle'] .status-dot {
+  background: #64748b;
+  box-shadow: 0 0 0 3px rgba(100, 116, 139, 0.2);
+}
+
+.status-banner[data-status='unsupported'] .status-dot {
+  background: #4b5563;
+}
+
 .status-copy {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
 }
 
 .status-main {
@@ -223,28 +237,104 @@ body {
   color: var(--text-primary);
 }
 
-.demo-link {
-  flex-shrink: 0;
-  font-size: 11px;
-  font-weight: 550;
-  color: #7cc4ff;
-  background: rgba(0, 122, 204, 0.16);
-  border: 1px solid rgba(56, 152, 255, 0.34);
-  border-radius: 5px;
-  padding: 2px 7px;
-  text-decoration: none;
-  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+.status-sub {
+  display: block;
+  font-size: 10px;
+  color: #e3b341;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.demo-link:hover {
+.status-actions {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.status-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+}
+
+.status-btn:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
+.status-btn-primary {
+  background: linear-gradient(180deg, #1b8ce8, #007acc);
+  border: 1px solid rgba(125, 211, 252, 0.45);
+  color: #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 122, 204, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+.status-btn-primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, #329df5, #0e84d6);
+  border-color: rgba(186, 230, 253, 0.65);
+}
+
+.status-btn-ghost {
+  background: rgba(0, 122, 204, 0.16);
+  border: 1px solid rgba(56, 152, 255, 0.34);
+  color: #8ccbff;
+}
+
+.status-btn-ghost:hover:not(:disabled) {
   background: rgba(0, 122, 204, 0.3);
   border-color: rgba(125, 211, 252, 0.55);
   color: #ffffff;
 }
 
+.status-btn-subtle {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-strong);
+  color: var(--text-secondary);
+}
+
+.status-btn-subtle:hover:not(:disabled) {
+  background: rgba(248, 81, 73, 0.14);
+  border-color: rgba(248, 81, 73, 0.38);
+  color: #ffb4ae;
+}
+
+.demo-link {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  font-size: 10.5px;
+  font-weight: 550;
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  padding: 0 7px;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.demo-link:hover {
+  background: rgba(0, 122, 204, 0.22);
+  border-color: rgba(56, 152, 255, 0.45);
+  color: #dceeff;
+}
+
 .file-pill {
   flex-shrink: 0;
-  max-width: 116px;
+  max-width: 78px;
   font-family: var(--font-mono);
   font-size: 10px;
   color: #9cdcfe;

@@ -32,33 +32,40 @@
         <div class="brand-text">
           <div class="brand-title-row">
             <span class="brand-name">CodeRead IDE</span>
-            <span class="brand-ver">v1.0</span>
+            <span class="brand-ver">v1.1</span>
           </div>
         </div>
       </div>
 
-      <label class="master-switch" title="开启或关闭 IDE 伪装视图 (Alt+Shift+I)">
+      <label class="master-switch" title="全局开关：开启或暂停所有已启用网站的 IDE 伪装 (Alt+Shift+I)">
         <span class="master-switch-label" id="enabledLabel">已启用</span>
         <input type="checkbox" id="toggleEnabled" checked>
         <span class="switch-track"><span class="switch-thumb"></span></span>
       </label>
     </header>
 
-    <!-- 当前标签页状态栏 -->
+    <!-- 当前标签页站点状态与快捷控制栏 -->
     <section class="status-banner" id="statusBanner" data-status="idle">
       <span class="status-dot" id="statusDot"></span>
       <div class="status-copy" id="statusCopy">
         <span class="status-main" id="statusMain">正在检测当前标签页…</span>
+        <span class="status-sub hidden" id="statusSub"></span>
       </div>
-      <a
-        class="demo-link hidden"
-        id="demoLink"
-        href="https://www.nunubook.com/zhentantuili/4553/205700.html"
-        target="_blank"
-        rel="noopener noreferrer"
-        title="打开努努书坊示例章节快速体验"
-      >快速体验 ↗</a>
-      <span class="file-pill hidden" id="fakeFilePill"></span>
+      <div class="status-actions" id="statusActions">
+        <span class="file-pill hidden" id="fakeFilePill"></span>
+        <button type="button" class="status-btn status-btn-primary hidden" id="btnEnableSite" title="立即将当前页伪装为 IDE 并记住本站自动生效">在本站启用</button>
+        <button type="button" class="status-btn status-btn-ghost hidden" id="btnForcePage" title="强制将当前页识别为阅读正文">强制接管</button>
+        <button type="button" class="status-btn status-btn-subtle hidden" id="btnDisableSite" title="取消本站自动伪装并恢复原网页">停用本站</button>
+        <button type="button" class="status-btn status-btn-ghost hidden" id="btnReloadTab" title="刷新当前网页以连接扩展">刷新页面</button>
+        <a
+          class="demo-link hidden"
+          id="demoLink"
+          href="https://www.nunubook.com/"
+          target="_blank"
+          rel="noopener noreferrer"
+          title="前往努努书坊挑选任意小说阅读"
+        >去选书 ↗</a>
+      </div>
     </section>
 
     <!-- 快捷动作条 -->
@@ -188,11 +195,11 @@
 
     <!-- 底部快捷键提示条 -->
     <footer class="hotkey-footer">
+      <span><kbd>Alt+Shift+I</kbd> 启停</span>
+      <span class="sep">·</span>
       <span><kbd>Alt+H</kbd> 老板键</span>
       <span class="sep">·</span>
       <span><kbd>Ctrl+B</kbd> 文件树</span>
-      <span class="sep">·</span>
-      <span><kbd>Ctrl+`</kbd> 终端</span>
       <span class="sep">·</span>
       <span><kbd>Alt+[/]</kbd> 切章</span>
     </footer>

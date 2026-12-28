@@ -1,11 +1,15 @@
 /**
- * CodeRead IDE — 内容脚本主控入口
- * 负责：页面识别、Shadow DOM 隔离挂载、CSS 注入、章节提取与编织、
- * 无刷新切章与预加载、标签页 Title/Favicon 伪装、快捷键与老板键、
- * 原网页完整还原、chrome.storage 实时同步与 Popup/Background 消息协议。
+ * CodeRead IDE — 全网内容脚本主控入口 (v1.1.0)
+ * 负责：全网零干扰启动、域名白名单管理、延迟按需 Shadow DOM 隔离挂载、
+ * 多适配器路由（努努书坊 / 全网通用）、章节提取与编织、无刷新切章与优雅降级、
+ * 标签页 Title/Favicon 伪装、老板键与快捷键、原网页完整还原及 Popup/Background 双向协议。
  */
 (function (root) {
   'use strict';
+
+  // 仅在顶层文档的 http/https/file 页面运行，绝不干扰 iframe 或浏览器内部页
+  if (root.top !== root) return;
+  if (!/^(https?|file):$/i.test(location.protocol || '')) return;
 
   const NS = (root.__IDE_READER__ = root.__IDE_READER__ || {});
 
@@ -18,7 +22,10 @@
 
   let settings = NS.mergeSettings ? NS.mergeSettings() : Object.assign({}, NS.DEFAULT_SETTINGS);
   let progressMap = {};
-  let supported = false;
+  let activeAdapter = null;
+  let isMounted = false;
+  let ideVisible = false;
+  let forceActive = false;
   let bossMode = false;
   let currentChapter = null;
   let currentWovenDoc = null;
@@ -26,14 +33,18 @@
   let navSequence = 0;
   let lastEscTime = 0;
   let progressSaveTimer = null;
+  let popstateBound = false;
+  let mountPromise = null;
+  let storageReadyPromise = null;
 
   let hostEl = null;
   let shadowRoot = null;
   let renderer = null;
 
-  // 原页面状态备份（用于关闭伪装时彻底还原）
+  // 原页面状态备份（用于停用或关闭伪装时彻底还原）
   const originalState = {
-    title: document.title,
+    titleCaptured: false,
+    title: '',
     htmlOverflow: '',
     bodyOverflow: '',
     overflowLocked: false,
@@ -92,18 +103,58 @@
     });
   }
 
+  function normalizeDomain(hostname) {
+    if (typeof NS.normalizeDomain === 'function') {
+      return NS.normalizeDomain(hostname);
+    }
+    return String(hostname || '').trim().toLowerCase().replace(/^www\./, '');
+  }
+
+  function matchesDomainEntry(hostname, entry) {
+    const rawHost = String(hostname || '').trim().toLowerCase();
+    const e = String(entry || '').trim().toLowerCase().replace(/^www\./, '');
+    if (!rawHost || !e) return false;
+    return rawHost === e || rawHost === 'www.' + e || rawHost.endsWith('.' + e);
+  }
+
+  function isSiteAutoEnabled(targetSettings) {
+    const s = targetSettings || settings;
+    if (typeof NS.isDomainAutoEnabled === 'function') {
+      return Boolean(NS.isDomainAutoEnabled(location.hostname, s));
+    }
+    return false;
+  }
+
+  function isIdeCurrentlyActive() {
+    const siteAutoEnabled = isSiteAutoEnabled();
+    return Boolean(isMounted && ideVisible && settings.enabled && (siteAutoEnabled || forceActive));
+  }
+
+  function resolveAdapter(options) {
+    const opts = options || { force: false };
+    if (NS.AdapterRegistry && typeof NS.AdapterRegistry.resolve === 'function') {
+      return NS.AdapterRegistry.resolve(location.href, document, opts);
+    }
+    if (NS.NunubookAdapter && typeof NS.NunubookAdapter.isChapterPage === 'function') {
+      if (NS.NunubookAdapter.isChapterPage(location.href, document, opts)) {
+        return NS.NunubookAdapter;
+      }
+    }
+    return null;
+  }
+
   function syncBadgeToBackground() {
     if (!hasChromeRuntime() || typeof chrome.runtime.sendMessage !== 'function') return;
+    const active = isIdeCurrentlyActive();
     try {
       chrome.runtime.sendMessage(
         {
           type: 'STATE_SYNC',
           enabled: Boolean(settings.enabled),
-          bossMode: Boolean(bossMode),
-          active: Boolean(supported)
+          bossMode: Boolean(active && bossMode),
+          active
         },
         () => {
-          // 消费可能存在的 lastError，防止控制台噪声
           void (chrome.runtime && chrome.runtime.lastError);
         }
       );
@@ -115,60 +166,68 @@
   /**
    * 构造给 Popup / Background 返回的完整状态快照
    */
-  function buildStatePayload() {
-    if (!supported) {
-      return {
-        supported: false,
-        isChapterPage: false,
-        enabled: Boolean(settings.enabled),
-        bossMode: false,
-        settings
-      };
-    }
+  function buildStatePayload(extra) {
+    const siteAutoEnabled = isSiteAutoEnabled();
+    const active = isIdeCurrentlyActive();
     const activeDoc = (bossMode && renderer && renderer.bossDoc) ? renderer.bossDoc : currentWovenDoc;
-    return {
-      supported: true,
-      isChapterPage: true,
+    const fileName = (activeDoc && activeDoc.fileName) || '';
+
+    const payload = {
+      ok: true,
+      supported: Boolean(activeAdapter),
+      isChapterPage: Boolean(activeAdapter && currentChapter),
+      active,
+      siteAutoEnabled,
+      hostname: location.hostname || '',
+      adapterName: activeAdapter ? activeAdapter.name : null,
       enabled: Boolean(settings.enabled),
-      bossMode: Boolean(bossMode),
+      bossMode: Boolean(active && bossMode),
       settings,
       bookTitle: (currentChapter && currentChapter.bookTitle) || '',
       chapterTitle: (currentChapter && currentChapter.chapterTitle) || '',
-      fakeFileName: (activeDoc && activeDoc.fileName) || '',
-      prevUrl: (currentChapter && currentChapter.prevUrl) || '',
-      nextUrl: (currentChapter && currentChapter.nextUrl) || '',
+      fileName,
+      fakeFileName: fileName,
       hasPrev: Boolean(currentChapter && currentChapter.prevUrl),
       hasNext: Boolean(currentChapter && currentChapter.nextUrl),
-      progressPercent: renderer ? renderer.getProgressPercent() : 0
+      prevUrl: (currentChapter && currentChapter.prevUrl) || '',
+      nextUrl: (currentChapter && currentChapter.nextUrl) || '',
+      progressPercent: (renderer && active) ? renderer.getProgressPercent() : 0
     };
+
+    return extra ? Object.assign(payload, extra) : payload;
   }
 
   /**
-   * 捕获原网页 Favicon 备份
+   * 捕获原网页 Title 与 Favicon 备份（仅在首次真正启用 IDE 伪装时执行）
    */
-  function captureOriginalFavicons() {
-    if (originalState.faviconsCaptured) return;
-    originalState.faviconsCaptured = true;
-    const links = document.querySelectorAll('link[rel*="icon"]');
-    originalState.originalIcons = Array.from(links).map((el) => ({
-      el,
-      rel: el.getAttribute('rel') || 'icon',
-      href: el.getAttribute('href') || ''
-    }));
+  function captureOriginalPageMeta() {
+    if (!originalState.titleCaptured) {
+      originalState.title = document.title;
+      originalState.titleCaptured = true;
+    }
+    if (!originalState.faviconsCaptured) {
+      originalState.faviconsCaptured = true;
+      const links = document.querySelectorAll('link[rel*="icon"]');
+      originalState.originalIcons = Array.from(links).map((el) => ({
+        el,
+        rel: el.getAttribute('rel') || 'icon',
+        href: el.getAttribute('href') || ''
+      }));
+    }
   }
 
   /**
    * 应用或还原标签页 Title 与 Favicon 伪装
    */
   function updateTabDisguise() {
-    const shouldDisguise = Boolean(supported && settings.enabled && settings.tabDisguise !== 'off');
+    const shouldDisguise = Boolean(isIdeCurrentlyActive() && settings.tabDisguise !== 'off');
 
     if (!shouldDisguise) {
       restoreTabDisguise();
       return;
     }
 
-    captureOriginalFavicons();
+    captureOriginalPageMeta();
 
     const activeDoc = (bossMode && renderer && renderer.bossDoc) ? renderer.bossDoc : currentWovenDoc;
     const langMeta = (NS.LANGUAGES_META || []).find((l) => l.id === settings.language) ||
@@ -215,7 +274,7 @@
   }
 
   function restoreTabDisguise() {
-    if (originalState.title) {
+    if (originalState.titleCaptured && originalState.title) {
       document.title = originalState.title;
     }
     if (disguiseIconEl && disguiseIconEl.parentNode) {
@@ -236,9 +295,16 @@
   /**
    * 锁定或彻底还原原网页滚动与 Shadow Host 可见性
    */
-  function applyEnabledState(enabled) {
-    if (!hostEl) return;
-    if (enabled) {
+  function applyVisibility(visible) {
+    ideVisible = Boolean(visible && isMounted && hostEl);
+    if (!hostEl) {
+      if (!visible) restoreTabDisguise();
+      syncBadgeToBackground();
+      return;
+    }
+
+    if (ideVisible) {
+      captureOriginalPageMeta();
       if (!originalState.overflowLocked) {
         originalState.htmlOverflow = document.documentElement.style.overflow;
         originalState.bodyOverflow = document.body ? document.body.style.overflow : '';
@@ -331,12 +397,23 @@
     }, 500);
   }
 
+  function canHardNavigate(url) {
+    if (!url || typeof url !== 'string') return false;
+    return /^(https?:|\/)/i.test(url.trim());
+  }
+
   /**
-   * 无刷新切换章节 + 历史记录同步 + 下一章预加载
+   * 无刷新切换章节 + 优雅降级（跨域/反爬/解析失败时自动平滑整页跳转，新页继续无缝 IDE 模式）
    */
   async function navigateToChapter(targetUrl, options) {
     const opts = Object.assign({ pushHistory: true }, options);
-    if (!targetUrl || !NS.NunubookAdapter || typeof NS.NunubookAdapter.fetchChapter !== 'function') {
+    if (!targetUrl) return false;
+
+    if (!activeAdapter || typeof activeAdapter.fetchChapter !== 'function') {
+      if (canHardNavigate(targetUrl)) {
+        window.location.href = targetUrl;
+        return true;
+      }
       return false;
     }
 
@@ -344,15 +421,16 @@
     if (renderer) renderer.setLoading(true);
 
     try {
-      const nextChapter = await NS.NunubookAdapter.fetchChapter(targetUrl);
+      const nextChapter = await activeAdapter.fetchChapter(targetUrl);
       if (seq !== navSequence) return false;
-      if (!nextChapter || !Array.isArray(nextChapter.paragraphs)) {
-        throw new Error('Empty module payload');
+      if (!nextChapter || !Array.isArray(nextChapter.paragraphs) || nextChapter.paragraphs.length === 0) {
+        throw new Error('Empty chapter payload');
       }
 
       currentChapter = nextChapter;
       if (nextChapter.chapterTitle) {
         originalState.title = `${nextChapter.chapterTitle}${nextChapter.bookTitle ? ' - ' + nextChapter.bookTitle : ''}`;
+        originalState.titleCaptured = true;
       }
 
       if (opts.pushHistory && targetUrl !== location.href) {
@@ -374,12 +452,19 @@
       updateTabDisguise();
       scheduleSaveProgress(0);
 
-      if (typeof NS.NunubookAdapter.prefetchChapter === 'function' && currentChapter.nextUrl) {
-        NS.NunubookAdapter.prefetchChapter(currentChapter.nextUrl);
+      if (typeof activeAdapter.prefetchChapter === 'function' && currentChapter.nextUrl) {
+        activeAdapter.prefetchChapter(currentChapter.nextUrl);
       }
       return true;
     } catch (err) {
-      if (seq === navSequence && renderer) {
+      if (seq !== navSequence) return false;
+      if (renderer) renderer.setLoading(false);
+      // 通用站点或遇 CORS/403/反爬失败时直接正常跳转，已入白名单的新页面会自动无缝进入 IDE 模式
+      if (canHardNavigate(targetUrl)) {
+        window.location.href = targetUrl;
+        return true;
+      }
+      if (renderer) {
         renderer.showToast(`模块加载失败: ${(err && err.message) || 'network error'}`);
       }
       return false;
@@ -406,15 +491,15 @@
    * 异步拉取或刷新全书目录
    */
   async function loadCatalog(forceFull) {
-    if (!currentChapter || !NS.NunubookAdapter) return;
+    if (!currentChapter || !activeAdapter) return;
     try {
       let catalog = null;
-      if (forceFull && typeof NS.NunubookAdapter.loadAllRemainingCatalog === 'function') {
-        catalog = await NS.NunubookAdapter.loadAllRemainingCatalog(currentChapter.bookId);
-      } else if (typeof NS.NunubookAdapter.fetchBookCatalog === 'function') {
-        catalog = await NS.NunubookAdapter.fetchBookCatalog(currentChapter.bookId, currentChapter.indexUrl);
+      if (forceFull && typeof activeAdapter.loadAllRemainingCatalog === 'function') {
+        catalog = await activeAdapter.loadAllRemainingCatalog(currentChapter.bookId);
+      } else if (typeof activeAdapter.fetchBookCatalog === 'function') {
+        catalog = await activeAdapter.fetchBookCatalog(currentChapter.bookId, currentChapter.indexUrl);
       }
-      if (catalog && Array.isArray(catalog.chapters)) {
+      if (catalog && Array.isArray(catalog.chapters) && catalog.chapters.length > 0) {
         currentCatalog = catalog;
         if (renderer) {
           const prevFileName = currentWovenDoc && currentWovenDoc.fileName;
@@ -441,20 +526,239 @@
   }
 
   /**
+   * 按需创建 Shadow DOM 与 IdeRenderer 实例（严格零干扰：未触发绝不创建）
+   */
+  async function ensureMounted() {
+    if (isMounted && hostEl && renderer) return true;
+    if (mountPromise) return mountPromise;
+
+    mountPromise = (async () => {
+      if (!NS.IdeRenderer) return false;
+
+      const existing = document.getElementById(HOST_ID);
+      if (existing) existing.remove();
+
+      hostEl = document.createElement('div');
+      hostEl.id = HOST_ID;
+      hostEl.style.cssText =
+        'position:fixed;inset:0;width:100vw;height:100vh;z-index:2147483647;margin:0;padding:0;border:0;background:transparent;display:none;';
+      document.documentElement.appendChild(hostEl);
+
+      shadowRoot = hostEl.attachShadow({ mode: 'open' });
+      await injectStyles(shadowRoot);
+
+      renderer = new NS.IdeRenderer(shadowRoot, {
+        onNavigateChapter: (url) => navigateToChapter(url, { pushHistory: true }),
+        onNavigateDirection: (dir) => navigateDirection(dir),
+        onRefreshCatalog: () => loadCatalog(false),
+        onLoadMoreCatalog: () => loadCatalog(true),
+        onSettingsChange: (patch) => updateSettingsAndPersist(patch),
+        onToggleBoss: () => toggleBossMode(),
+        onDisableIde: () => updateSettingsAndPersist({ enabled: false }),
+        onScrollProgress: (_pct, scrollTop, maxScroll) => {
+          const ratio = maxScroll > 0 ? scrollTop / maxScroll : 0;
+          scheduleSaveProgress(ratio);
+        }
+      });
+
+      if (!popstateBound) {
+        popstateBound = true;
+        window.addEventListener('popstate', () => {
+          if (!isIdeCurrentlyActive() || !activeAdapter) return;
+          if (typeof activeAdapter.isChapterPage === 'function' && activeAdapter.isChapterPage(location.href, document)) {
+            navigateToChapter(location.href, { pushHistory: false });
+          }
+        });
+      }
+
+      isMounted = true;
+      return true;
+    })();
+
+    try {
+      return await mountPromise;
+    } finally {
+      mountPromise = null;
+    }
+  }
+
+  /**
+   * 将当前站点加入自动生效白名单并移除黑名单
+   */
+  async function addCurrentDomainToAutoList() {
+    await ensureStorageLoaded();
+    const rawHost = String(location.hostname || '').trim().toLowerCase();
+    const domain = normalizeDomain(rawHost);
+
+    const nextAuto = Array.isArray(settings.autoDomains) ? settings.autoDomains.slice() : [];
+    const nextDisabled = (Array.isArray(settings.disabledDomains) ? settings.disabledDomains : [])
+      .filter((entry) => !matchesDomainEntry(rawHost, entry));
+
+    if (domain && !nextAuto.some((entry) => matchesDomainEntry(rawHost, entry))) {
+      nextAuto.push(domain);
+    }
+
+    settings = NS.mergeSettings
+      ? NS.mergeSettings(Object.assign({}, settings, {
+          enabled: true,
+          autoDomains: nextAuto,
+          disabledDomains: nextDisabled
+        }))
+      : Object.assign({}, settings, {
+          enabled: true,
+          autoDomains: nextAuto,
+          disabledDomains: nextDisabled
+        });
+
+    await storageSet({ [NS.STORAGE_KEY]: settings });
+  }
+
+  /**
+   * 动态延迟挂载并激活当前页面的 IDE 伪装模式
+   */
+  async function activateOnCurrentPage(options) {
+    const opts = Object.assign({ force: false, addToAutoDomains: false }, options);
+    await ensureStorageLoaded();
+
+    if (opts.addToAutoDomains) {
+      await addCurrentDomainToAutoList();
+    } else if (opts.force && !settings.enabled) {
+      settings = NS.mergeSettings
+        ? NS.mergeSettings(Object.assign({}, settings, { enabled: true }))
+        : Object.assign({}, settings, { enabled: true });
+      await storageSet({ [NS.STORAGE_KEY]: settings });
+    }
+
+    const resolved = resolveAdapter({ force: Boolean(opts.force) });
+    if (!resolved) {
+      syncBadgeToBackground();
+      return buildStatePayload({ ok: false, reason: 'no_content' });
+    }
+
+    let chapter = null;
+    try {
+      chapter = resolved.extractCurrentChapter({ force: Boolean(opts.force) });
+    } catch (_) {
+      chapter = null;
+    }
+
+    if (!chapter || !Array.isArray(chapter.paragraphs) || chapter.paragraphs.length === 0) {
+      syncBadgeToBackground();
+      return buildStatePayload({ ok: false, reason: 'no_content' });
+    }
+
+    activeAdapter = resolved;
+    currentChapter = chapter;
+    if (opts.force) {
+      forceActive = true;
+    }
+
+    const mounted = await ensureMounted();
+    if (!mounted || !renderer) {
+      return buildStatePayload({ ok: false, reason: 'mount_failed' });
+    }
+
+    renderer.applySettings(settings);
+    currentWovenDoc = weaveCurrentChapter(currentChapter);
+    renderer.renderChapter(currentChapter, currentWovenDoc, currentCatalog);
+
+    const savedBookProg = currentChapter.bookId ? progressMap[currentChapter.bookId] : null;
+    if (
+      savedBookProg &&
+      (savedBookProg.chapterUrl === currentChapter.url ||
+        (savedBookProg.chapterId && String(savedBookProg.chapterId) === String(currentChapter.chapterId))) &&
+      savedBookProg.scrollRatio > 0.01
+    ) {
+      renderer.setScrollRatio(savedBookProg.scrollRatio);
+    }
+
+    applyVisibility(Boolean(settings.enabled));
+
+    if (currentChapter.nextUrl && typeof activeAdapter.prefetchChapter === 'function') {
+      activeAdapter.prefetchChapter(currentChapter.nextUrl);
+    }
+    loadCatalog(false);
+
+    return buildStatePayload({ ok: true });
+  }
+
+  /**
+   * 停用当前站点：移出白名单（内置域名记入 disabledDomains），立即隐藏并还原原网页
+   */
+  async function disableCurrentSite() {
+    await ensureStorageLoaded();
+    const rawHost = String(location.hostname || '').trim().toLowerCase();
+    const domain = normalizeDomain(rawHost);
+    const builtinList = Array.isArray(NS.BUILTIN_AUTO_DOMAINS) ? NS.BUILTIN_AUTO_DOMAINS : [];
+
+    const nextAuto = (Array.isArray(settings.autoDomains) ? settings.autoDomains : [])
+      .filter((entry) => !matchesDomainEntry(rawHost, entry));
+    const nextDisabled = Array.isArray(settings.disabledDomains) ? settings.disabledDomains.slice() : [];
+
+    const isBuiltin = builtinList.some((entry) => matchesDomainEntry(rawHost, entry));
+    if (isBuiltin && domain && !nextDisabled.some((entry) => matchesDomainEntry(rawHost, entry))) {
+      nextDisabled.push(domain);
+    }
+
+    forceActive = false;
+    bossMode = false;
+    if (renderer && renderer.bossMode) {
+      renderer.setBossMode(false);
+    }
+
+    settings = NS.mergeSettings
+      ? NS.mergeSettings(Object.assign({}, settings, {
+          autoDomains: nextAuto,
+          disabledDomains: nextDisabled
+        }))
+      : Object.assign({}, settings, {
+          autoDomains: nextAuto,
+          disabledDomains: nextDisabled
+        });
+
+    applyVisibility(false);
+    await storageSet({ [NS.STORAGE_KEY]: settings });
+    return buildStatePayload({ ok: true });
+  }
+
+  /**
    * 合并并持久化设置，立即在当前页生效
    */
   async function updateSettingsAndPersist(patch) {
     if (!patch || typeof patch !== 'object') return;
+    await ensureStorageLoaded();
     const prev = settings;
-    settings = NS.mergeSettings ? NS.mergeSettings(Object.assign({}, settings, patch)) : Object.assign({}, settings, patch);
+    settings = NS.mergeSettings
+      ? NS.mergeSettings(Object.assign({}, settings, patch))
+      : Object.assign({}, settings, patch);
     await storageSet({ [NS.STORAGE_KEY]: settings });
-    applySettingsDiff(prev, settings);
+    await applySettingsDiff(prev, settings);
   }
 
   /**
    * 应用设置变化（按需重新编织，并保持当前阅读滚动比例不跳动）
    */
-  function applySettingsDiff(prev, next) {
+  async function applySettingsDiff(prev, next) {
+    const nextSiteAuto = isSiteAutoEnabled(next);
+
+    // 若站点已被移出白名单且不是临时强制接管，立即隐藏还原
+    if (isMounted && !nextSiteAuto && !forceActive) {
+      if (ideVisible) {
+        bossMode = false;
+        if (renderer && renderer.bossMode) renderer.setBossMode(false);
+        applyVisibility(false);
+      }
+      return;
+    }
+
+    // 若尚未挂载但总开关刚打开且当前站点已在白名单中，尝试静默自动识别挂载
+    if (!isMounted && next.enabled && nextSiteAuto) {
+      await activateOnCurrentPage({ force: false, addToAutoDomains: false });
+      return;
+    }
+
+    if (!isMounted) return;
+
     const needReweave = Boolean(
       prev.language !== next.language ||
       prev.weaveMode !== next.weaveMode ||
@@ -479,21 +783,39 @@
       }
     }
 
-    if (prev.enabled !== next.enabled) {
-      applyEnabledState(next.enabled);
-    } else if (next.enabled) {
+    if (prev.enabled !== next.enabled || ideVisible !== Boolean(next.enabled && (nextSiteAuto || forceActive))) {
+      applyVisibility(Boolean(next.enabled && (nextSiteAuto || forceActive)));
+    } else if (ideVisible) {
       updateTabDisguise();
     }
   }
 
   function toggleBossMode(force) {
-    if (!supported || !renderer || !settings.enabled) return false;
+    if (!isIdeCurrentlyActive() || !renderer) return false;
     const next = typeof force === 'boolean' ? force : !bossMode;
     bossMode = next;
     renderer.setBossMode(bossMode);
     updateTabDisguise();
     syncBadgeToBackground();
     return bossMode;
+  }
+
+  /**
+   * Alt + Shift + I / 全局切换命令：
+   * - 已显示 IDE -> 关闭还原原网页
+   * - 未显示 IDE -> 若尚未挂载或未启用则立刻一键激活并记住本站，若仅暂停则恢复显示
+   */
+  async function handleToggleIdeShortcut() {
+    await ensureStorageLoaded();
+    if (isIdeCurrentlyActive()) {
+      await updateSettingsAndPersist({ enabled: false });
+      return buildStatePayload();
+    }
+    if (isMounted && activeAdapter && currentChapter && (isSiteAutoEnabled() || forceActive)) {
+      await updateSettingsAndPersist({ enabled: true });
+      return buildStatePayload();
+    }
+    return activateOnCurrentPage({ force: true, addToAutoDomains: true });
   }
 
   /**
@@ -510,24 +832,24 @@
   }
 
   /**
-   * 全局键盘快捷键监听
+   * 全局键盘快捷键监听（在未启用网站上仅响应 Alt+Shift+I，其余按键零干扰直接放行）
    */
   function bindGlobalShortcuts() {
     window.addEventListener('keydown', (e) => {
-      if (!supported) return;
-
       const keyLower = (e.key || '').toLowerCase();
-      const inInput = isEditableEventTarget(e);
 
-      // 1. Alt + Shift + I -> 开关 IDE 伪装 / 还原原网页
+      // 1. Alt + Shift + I -> 全网任意页面一键开启/关闭 IDE 伪装
       if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyI' || keyLower === 'i')) {
         e.preventDefault();
         e.stopPropagation();
-        updateSettingsAndPersist({ enabled: !settings.enabled });
+        handleToggleIdeShortcut();
         return;
       }
 
-      if (!settings.enabled) return;
+      // 非 IDE 激活态下不拦截任何其他页面快捷键，保持 0 干扰
+      if (!isIdeCurrentlyActive()) return;
+
+      const inInput = isEditableEventTarget(e);
 
       // 2. 老板键：Alt + H 或 350ms 内双击 Esc（输入框内同样放行）
       if (settings.bossKeyEnabled) {
@@ -603,13 +925,31 @@
         if (!msg || typeof msg !== 'object') return false;
 
         if (msg.type === 'GET_STATE') {
-          sendResponse(buildStatePayload());
-          return false;
+          ensureStorageLoaded().then(() => {
+            sendResponse(buildStatePayload());
+          });
+          return true;
         }
 
-        if (!supported) {
-          sendResponse({ supported: false, isChapterPage: false, ok: false });
-          return false;
+        if (msg.type === 'ENABLE_SITE') {
+          activateOnCurrentPage({ force: true, addToAutoDomains: true }).then((res) => {
+            sendResponse(res);
+          });
+          return true;
+        }
+
+        if (msg.type === 'DISABLE_SITE') {
+          disableCurrentSite().then((res) => {
+            sendResponse(res);
+          });
+          return true;
+        }
+
+        if (msg.type === 'FORCE_CURRENT_PAGE') {
+          activateOnCurrentPage({ force: true, addToAutoDomains: false }).then((res) => {
+            sendResponse(res);
+          });
+          return true;
         }
 
         if (msg.type === 'UPDATE_SETTINGS') {
@@ -626,16 +966,20 @@
         }
 
         if (msg.type === 'TOGGLE_ENABLED') {
-          updateSettingsAndPersist({ enabled: !settings.enabled }).then(() => {
-            sendResponse(buildStatePayload());
+          handleToggleIdeShortcut().then((res) => {
+            sendResponse(res);
           });
           return true;
         }
 
         if (msg.type === 'NAV_CHAPTER' || msg.type === 'NAVIGATE_CHAPTER') {
           const dir = msg.direction === 'prev' ? 'prev' : 'next';
+          if (!isIdeCurrentlyActive()) {
+            sendResponse(buildStatePayload({ ok: false }));
+            return false;
+          }
           navigateDirection(dir).then((ok) => {
-            sendResponse(Object.assign({ ok }, buildStatePayload()));
+            sendResponse(buildStatePayload({ ok }));
           });
           return true;
         }
@@ -652,94 +996,37 @@
           ? NS.mergeSettings(changes[NS.STORAGE_KEY].newValue)
           : Object.assign({}, NS.DEFAULT_SETTINGS, changes[NS.STORAGE_KEY].newValue || {});
         settings = next;
-        if (supported) {
-          applySettingsDiff(prev, next);
-        }
+        applySettingsDiff(prev, next);
       });
     }
   }
 
+  function ensureStorageLoaded() {
+    if (!storageReadyPromise) {
+      storageReadyPromise = storageGet([NS.STORAGE_KEY, NS.PROGRESS_KEY]).then((stored) => {
+        settings = NS.mergeSettings
+          ? NS.mergeSettings(stored[NS.STORAGE_KEY])
+          : Object.assign({}, NS.DEFAULT_SETTINGS, stored[NS.STORAGE_KEY] || {});
+        progressMap = stored[NS.PROGRESS_KEY] && typeof stored[NS.PROGRESS_KEY] === 'object'
+          ? stored[NS.PROGRESS_KEY]
+          : {};
+      });
+    }
+    return storageReadyPromise;
+  }
+
   /**
-   * 挂载 Shadow DOM 并启动完整渲染流水线
+   * 极轻量启动入口：非白名单网站完全 0 干扰，白名单网站仅在正文章节页自动接管
    */
   async function bootstrap() {
     bindExtensionMessaging();
-
-    if (!NS.NunubookAdapter || typeof NS.NunubookAdapter.isChapterPage !== 'function') {
-      return;
-    }
-
-    supported = Boolean(NS.NunubookAdapter.isChapterPage(location.href, document));
-    if (!supported) {
-      return;
-    }
-
-    const stored = await storageGet([NS.STORAGE_KEY, NS.PROGRESS_KEY]);
-    settings = NS.mergeSettings ? NS.mergeSettings(stored[NS.STORAGE_KEY]) : Object.assign({}, NS.DEFAULT_SETTINGS, stored[NS.STORAGE_KEY] || {});
-    progressMap = stored[NS.PROGRESS_KEY] && typeof stored[NS.PROGRESS_KEY] === 'object' ? stored[NS.PROGRESS_KEY] : {};
-
-    currentChapter = NS.NunubookAdapter.extractCurrentChapter();
-    if (!currentChapter || !Array.isArray(currentChapter.paragraphs) || currentChapter.paragraphs.length === 0) {
-      supported = false;
-      return;
-    }
-
-    const existing = document.getElementById(HOST_ID);
-    if (existing) existing.remove();
-
-    hostEl = document.createElement('div');
-    hostEl.id = HOST_ID;
-    hostEl.style.cssText =
-      'position:fixed;inset:0;width:100vw;height:100vh;z-index:2147483647;margin:0;padding:0;border:0;background:transparent;display:none;';
-    document.documentElement.appendChild(hostEl);
-
-    shadowRoot = hostEl.attachShadow({ mode: 'open' });
-    await injectStyles(shadowRoot);
-
-    if (!NS.IdeRenderer) return;
-
-    renderer = new NS.IdeRenderer(shadowRoot, {
-      onNavigateChapter: (url) => navigateToChapter(url, { pushHistory: true }),
-      onNavigateDirection: (dir) => navigateDirection(dir),
-      onRefreshCatalog: () => loadCatalog(false),
-      onLoadMoreCatalog: () => loadCatalog(true),
-      onSettingsChange: (patch) => updateSettingsAndPersist(patch),
-      onToggleBoss: () => toggleBossMode(),
-      onDisableIde: () => updateSettingsAndPersist({ enabled: false }),
-      onScrollProgress: (_pct, scrollTop, maxScroll) => {
-        const ratio = maxScroll > 0 ? scrollTop / maxScroll : 0;
-        scheduleSaveProgress(ratio);
-      }
-    });
-
-    renderer.applySettings(settings);
-    currentWovenDoc = weaveCurrentChapter(currentChapter);
-    renderer.renderChapter(currentChapter, currentWovenDoc, null);
-
-    const savedBookProg = currentChapter.bookId ? progressMap[currentChapter.bookId] : null;
-    if (
-      savedBookProg &&
-      (savedBookProg.chapterUrl === currentChapter.url ||
-        (savedBookProg.chapterId && String(savedBookProg.chapterId) === String(currentChapter.chapterId))) &&
-      savedBookProg.scrollRatio > 0.01
-    ) {
-      renderer.setScrollRatio(savedBookProg.scrollRatio);
-    }
-
-    applyEnabledState(Boolean(settings.enabled));
-
     bindGlobalShortcuts();
-    window.addEventListener('popstate', () => {
-      if (!supported) return;
-      if (NS.NunubookAdapter.isChapterPage(location.href, document)) {
-        navigateToChapter(location.href, { pushHistory: false });
-      }
-    });
 
-    if (currentChapter.nextUrl && typeof NS.NunubookAdapter.prefetchChapter === 'function') {
-      NS.NunubookAdapter.prefetchChapter(currentChapter.nextUrl);
+    await ensureStorageLoaded();
+
+    if (isSiteAutoEnabled() && settings.enabled) {
+      await activateOnCurrentPage({ force: false, addToAutoDomains: false });
     }
-    loadCatalog(false);
   }
 
   if (document.readyState === 'loading') {

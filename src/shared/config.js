@@ -11,10 +11,17 @@
   NS.PROGRESS_KEY = 'coderead_ide_progress_v1';
 
   /**
+   * 内置默认自动识别的常见小说站根域名（其余任意网站可一键加入 autoDomains 自动生效）
+   */
+  NS.BUILTIN_AUTO_DOMAINS = ['nunubook.com', 'kanunu8.com', 'kanunu.org'];
+
+  /**
    * 默认用户设置
    */
   NS.DEFAULT_SETTINGS = {
-    enabled: true,              // 总开关（是否在努努书坊章节页启用 IDE 伪装）
+    enabled: true,              // 总开关（控制已启用站点是否自动进入 IDE 伪装）
+    autoDomains: ['nunubook.com', 'kanunu8.com', 'kanunu.org'], // 自动生效的网站域名列表（含子域名匹配）
+    disabledDomains: [],        // 用户主动关闭自动生效的域名黑名单
     theme: 'vscode-dark',       // 'vscode-dark' | 'vscode-light' | 'idea-darcula' | 'github-dark'
     language: 'typescript',     // 'typescript' | 'python' | 'java' | 'go'
     weaveMode: 'comfort',       // 'comfort'（舒适阅读，正文清晰低噪） | 'stealth'（深度混排，对话转字符串/日志）
@@ -147,9 +154,43 @@
   };
 
   /**
+   * 规范化域名（小写、去端口）
+   */
+  NS.normalizeDomain = function (hostname) {
+    return String(hostname || '').trim().toLowerCase().replace(/^www\./, '');
+  };
+
+  /**
+   * 判断某个域名是否在自动生效列表中（支持子域名后缀匹配，且尊重 disabledDomains）
+   */
+  NS.isDomainAutoEnabled = function (hostname, settings) {
+    const rawHost = String(hostname || '').trim().toLowerCase();
+    if (!rawHost) return false;
+    const s = NS.mergeSettings(settings);
+    const disabled = Array.isArray(s.disabledDomains) ? s.disabledDomains : [];
+    const autoList = Array.isArray(s.autoDomains) ? s.autoDomains : NS.BUILTIN_AUTO_DOMAINS;
+
+    const matchEntry = (entry) => {
+      const e = String(entry || '').trim().toLowerCase().replace(/^www\./, '');
+      if (!e) return false;
+      return rawHost === e || rawHost === 'www.' + e || rawHost.endsWith('.' + e);
+    };
+
+    if (disabled.some(matchEntry)) return false;
+    return autoList.some(matchEntry);
+  };
+
+  /**
    * 工具函数：合并默认设置，防止缺字段
    */
   NS.mergeSettings = function (partial) {
-    return Object.assign({}, NS.DEFAULT_SETTINGS, partial || {});
+    const merged = Object.assign({}, NS.DEFAULT_SETTINGS, partial || {});
+    if (!Array.isArray(merged.autoDomains)) {
+      merged.autoDomains = NS.BUILTIN_AUTO_DOMAINS.slice();
+    }
+    if (!Array.isArray(merged.disabledDomains)) {
+      merged.disabledDomains = [];
+    }
+    return merged;
   };
 })(typeof globalThis !== 'undefined' ? globalThis : window);
