@@ -506,6 +506,7 @@ button {
 }
 
 .ide-tree-folder {
+  flex: 0 0 24px;
   height: 24px;
   padding: 0 10px 0 14px;
   display: flex;
@@ -625,20 +626,26 @@ button {
 }
 
 .ide-tree-fname {
-  flex: 1 1 auto;
-  min-width: 0;
+  flex: 1 1 70%;
+  min-width: 118px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .ide-tree-hint {
-  flex: 0 0 auto;
-  margin-left: 4px;
+  flex: 0 1 30%;
+  min-width: 0;
+  max-width: 68px;
+  margin-left: 6px;
   font-family: var(--ide-code-font);
   font-size: 10.5px;
   color: var(--ide-muted-fg, #858585);
-  opacity: 0.68;
+  opacity: 0.56;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
 }
 
 .ide-tree-item.is-active .ide-tree-hint {
