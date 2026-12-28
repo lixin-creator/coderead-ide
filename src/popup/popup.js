@@ -49,9 +49,6 @@
     chipMinimap: document.getElementById('chipMinimap'),
     chipTerminal: document.getElementById('chipTerminal'),
     tabDisguiseSelect: document.getElementById('tabDisguiseSelect'),
-    customCodeStatus: document.getElementById('customCodeStatus'),
-    btnImportCustomCode: document.getElementById('btnImportCustomCode'),
-    btnClearCustomCode: document.getElementById('btnClearCustomCode'),
     customSitesRow: document.getElementById('customSitesRow'),
     customSitesStatus: document.getElementById('customSitesStatus'),
     btnClearCustomSites: document.getElementById('btnClearCustomSites')
@@ -596,18 +593,6 @@
       applyPatch({ tabDisguise: els.tabDisguiseSelect.value });
     });
 
-    if (els.btnImportCustomCode) {
-      els.btnImportCustomCode.addEventListener('click', async () => {
-        const res = await sendToCurrentTab({ type: 'OPEN_CUSTOM_FOLDER_PICKER' });
-        if (res && res.ok) {
-          window.close();
-        } else {
-          noticeMessage = '请先在小说阅读页启用 IDE，或直接点阅读页右上角文件夹图标选择代码文件夹';
-          renderPageStatus();
-        }
-      });
-    }
-
     if (els.btnClearCustomSites) {
       els.btnClearCustomSites.addEventListener('click', async () => {
         const builtins = (NS.BUILTIN_AUTO_DOMAINS || ['nunubook.com', 'kanunu8.com', 'kanunu.org']).slice();
@@ -616,33 +601,6 @@
         renderPageStatus();
       });
     }
-
-    if (els.btnClearCustomCode) {
-      els.btnClearCustomCode.addEventListener('click', async () => {
-        const customKey = NS.CUSTOM_CODE_KEY || 'coderead_ide_custom_code_v1';
-        try {
-          await chrome.storage.local.set({ [customKey]: null });
-        } catch (_) {
-          // ignore
-        }
-        renderCustomCodeStatus(null);
-      });
-    }
-  }
-
-  function renderCustomCodeStatus(bank) {
-    if (!els.customCodeStatus || !els.btnClearCustomCode) return;
-    const hasCustom = Boolean(bank && Array.isArray(bank.files) && bank.files.length > 0);
-    if (hasCustom) {
-      const pname = bank.projectName ? `${bank.projectName} · ` : '';
-      els.customCodeStatus.textContent = `${pname}${bank.files.length} 文件`;
-      els.customCodeStatus.classList.add('is-custom');
-      els.btnClearCustomCode.classList.remove('hidden');
-    } else {
-      els.customCodeStatus.textContent = '内置代码库';
-      els.customCodeStatus.classList.remove('is-custom');
-      els.btnClearCustomCode.classList.add('hidden');
-    }
   }
 
   async function init() {
@@ -650,15 +608,12 @@
     renderLanguagePills();
     bindEvents();
 
-    // 1. 先读取本地保存的设置与自定义代码库状态并渲染 UI
-    const customKey = NS.CUSTOM_CODE_KEY || 'coderead_ide_custom_code_v1';
+    // 1. 先读取本地保存的设置并渲染 UI
     try {
-      const stored = await chrome.storage.local.get([NS.STORAGE_KEY, customKey]);
+      const stored = await chrome.storage.local.get([NS.STORAGE_KEY]);
       currentSettings = NS.mergeSettings(stored && stored[NS.STORAGE_KEY]);
-      renderCustomCodeStatus(stored && stored[customKey]);
     } catch (_) {
       currentSettings = NS.mergeSettings();
-      renderCustomCodeStatus(null);
     }
     renderSettingsUI();
 
