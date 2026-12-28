@@ -561,7 +561,7 @@
         onSearchBooks: (query) => searchBooksViaBackground(query),
         onOpenBook: (item) => openBookFromQuickOpen(item),
         onRemoveShelfItem: (item) => removeBookshelfItem(item),
-        onImportCustomCode: (files) => handleImportCustomCode(files),
+        onImportCustomCode: (files, opts) => handleImportCustomCode(files, opts),
         onClearCustomCode: () => handleClearCustomCode(),
         onScrollProgress: (_pct, scrollTop, maxScroll) => {
           const ratio = maxScroll > 0 ? scrollTop / maxScroll : 0;
@@ -625,19 +625,11 @@
 
   /**
    * 动态延迟挂载并激活当前页面的 IDE 伪装模式
+   * 重要：必须先确认能提取出有效正文，再将域名写入白名单，防止误把非阅读网站锁定成自动变身！
    */
   async function activateOnCurrentPage(options) {
     const opts = Object.assign({ force: false, addToAutoDomains: false }, options);
     await ensureStorageLoaded();
-
-    if (opts.addToAutoDomains) {
-      await addCurrentDomainToAutoList();
-    } else if (opts.force && !settings.enabled) {
-      settings = NS.mergeSettings
-        ? NS.mergeSettings(Object.assign({}, settings, { enabled: true }))
-        : Object.assign({}, settings, { enabled: true });
-      await storageSet({ [NS.STORAGE_KEY]: settings });
-    }
 
     const resolved = resolveAdapter({ force: Boolean(opts.force) });
     if (!resolved) {
@@ -655,6 +647,20 @@
     if (!chapter || !Array.isArray(chapter.paragraphs) || chapter.paragraphs.length === 0) {
       syncBadgeToBackground();
       return buildStatePayload({ ok: false, reason: 'no_content' });
+    }
+
+    // 只有在成功提取到正文后，才按需将非日常排除域名加入白名单
+    const rawHost = String(location.hostname || '').trim().toLowerCase();
+    const isSafeExcluded = Array.isArray(NS.SAFE_EXCLUDED_DOMAINS) &&
+      NS.SAFE_EXCLUDED_DOMAINS.some((d) => rawHost === d || rawHost.endsWith('.' + d));
+
+    if (opts.addToAutoDomains && !isSafeExcluded) {
+      await addCurrentDomainToAutoList();
+    } else if (opts.force && !settings.enabled) {
+      settings = NS.mergeSettings
+        ? NS.mergeSettings(Object.assign({}, settings, { enabled: true }))
+        : Object.assign({}, settings, { enabled: true });
+      await storageSet({ [NS.STORAGE_KEY]: settings });
     }
 
     activeAdapter = resolved;
@@ -1009,6 +1015,16 @@
           return false;
         }
 
+        if (msg.type === 'OPEN_CUSTOM_FOLDER_PICKER') {
+          if (isIdeCurrentlyActive() && renderer) {
+            renderer.openCustomFolderPicker();
+            sendResponse({ ok: true });
+          } else {
+            sendResponse({ ok: false, reason: 'ide_not_active' });
+          }
+          return false;
+        }
+
         if (msg.type === 'OPEN_CUSTOM_CODE_PICKER') {
           if (isIdeCurrentlyActive() && renderer) {
             renderer.openCustomCodePicker();
@@ -1074,11 +1090,11 @@
     updateTabDisguise();
   }
 
-  async function handleImportCustomCode(rawFiles) {
+  async function handleImportCustomCode(rawFiles, opts) {
     if (!NS.CodeWeaver || typeof NS.CodeWeaver.parseCustomCodeFiles !== 'function') return;
-    const parsed = NS.CodeWeaver.parseCustomCodeFiles(rawFiles);
+    const parsed = NS.CodeWeaver.parseCustomCodeFiles(rawFiles, opts);
     if (!parsed || !parsed.files || parsed.files.length === 0) {
-      if (renderer) renderer.showToast('所选文件未提取到有效代码行，请换常规源码文件重试');
+      if (renderer) renderer.showToast('所选目录未提取到有效代码行，请换常规代码仓库文件夹重试');
       return;
     }
     const customKey = NS.CUSTOM_CODE_KEY || 'coderead_ide_custom_code_v1';
@@ -1089,8 +1105,8 @@
     }
     refreshAfterCustomCodeChange();
     if (renderer) {
-      renderer.showToast(`已导入 ${parsed.files.length} 个本地代码文件（${parsed.totalSnippets} 段），已实时生效`);
-      renderer.appendTerminalLog(`workspace: mounted ${parsed.files.length} local source file(s)`, 'ok');
+      renderer.showToast(`已加载「${parsed.projectName}」${parsed.files.length} 个源码文件（${parsed.totalSnippets} 段代码）`);
+      renderer.appendTerminalLog(`workspace: mounted ${parsed.projectName} (${parsed.files.length} files)`, 'ok');
     }
   }
 

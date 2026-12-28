@@ -13,9 +13,24 @@
   NS.CUSTOM_CODE_KEY = 'coderead_ide_custom_code_v1';
 
   /**
-   * 内置默认自动识别的常见小说站根域名（其余任意网站可一键加入 autoDomains 自动生效）
+   * 内置默认自动识别的常见小说站根域名（其余任意网站仅在用户明确点击「在本站启用」后精确匹配生效）
    */
   NS.BUILTIN_AUTO_DOMAINS = ['nunubook.com', 'kanunu8.com', 'kanunu.org'];
+
+  /**
+   * 自动模式永不误触发的常见办公/搜索/购物/代码/影音平台（仅在用户主动「强制接管本页」时才允许）
+   */
+  NS.SAFE_EXCLUDED_DOMAINS = [
+    'google.com', 'google.com.hk', 'baidu.com', 'bing.com', 'sogou.com', 'so.com',
+    'github.com', 'gitlab.com', 'gitee.com', 'stackoverflow.com',
+    'taobao.com', 'tmall.com', 'jd.com', 'pinduoduo.com', '1688.com',
+    'bilibili.com', 'youtube.com', 'douyin.com', 'tiktok.com', 'youku.com', 'iqiyi.com',
+    'weibo.com', 'xiaohongshu.com', 'x.com', 'twitter.com',
+    'feishu.cn', 'larksuite.com', 'dingtalk.com', 'notion.so', 'yuque.com',
+    'mail.qq.com', 'mail.google.com', 'outlook.live.com', 'outlook.office.com',
+    'chatgpt.com', 'openai.com', 'claude.ai', 'gemini.google.com', 'deepseek.com',
+    'localhost', '127.0.0.1'
+  ];
 
   /**
    * 默认用户设置
@@ -164,7 +179,10 @@
   };
 
   /**
-   * 判断某个域名是否在自动生效列表中（支持子域名后缀匹配，且尊重 disabledDomains）
+   * 判断某个域名是否在自动生效列表中：
+   * - 尊重 disabledDomains 黑名单
+   * - 自动模式保护常见办公/搜索/购物/代码平台不被误伤
+   * - 内置小说站允许主域与 www./m. 子域；用户手动添加的其他站点严格精确匹配主机名，绝不连坐无关子域名
    */
   NS.isDomainAutoEnabled = function (hostname, settings) {
     const rawHost = String(hostname || '').trim().toLowerCase();
@@ -172,15 +190,35 @@
     const s = NS.mergeSettings(settings);
     const disabled = Array.isArray(s.disabledDomains) ? s.disabledDomains : [];
     const autoList = Array.isArray(s.autoDomains) ? s.autoDomains : NS.BUILTIN_AUTO_DOMAINS;
+    const builtinSet = new Set(NS.BUILTIN_AUTO_DOMAINS.map((d) => d.toLowerCase()));
 
-    const matchEntry = (entry) => {
+    const matchBuiltin = (entry) => {
       const e = String(entry || '').trim().toLowerCase().replace(/^www\./, '');
       if (!e) return false;
-      return rawHost === e || rawHost === 'www.' + e || rawHost.endsWith('.' + e);
+      return rawHost === e || rawHost === 'www.' + e || rawHost === 'm.' + e || rawHost.endsWith('.' + e);
     };
 
-    if (disabled.some(matchEntry)) return false;
-    return autoList.some(matchEntry);
+    const matchExactHost = (entry) => {
+      const e = String(entry || '').trim().toLowerCase().replace(/^www\./, '');
+      if (!e) return false;
+      return rawHost === e || rawHost === 'www.' + e;
+    };
+
+    const matchAny = (entry) => {
+      const e = String(entry || '').trim().toLowerCase().replace(/^www\./, '');
+      if (!e) return false;
+      return builtinSet.has(e) ? matchBuiltin(e) : matchExactHost(e);
+    };
+
+    if (disabled.some(matchAny)) return false;
+
+    // 保护常见日常工作/搜索/购物/代码平台，防止误加入后波及日常上网
+    const isSafeExcluded = NS.SAFE_EXCLUDED_DOMAINS.some((d) => {
+      return rawHost === d || rawHost.endsWith('.' + d);
+    });
+    if (isSafeExcluded) return false;
+
+    return autoList.some(matchAny);
   };
 
   /**

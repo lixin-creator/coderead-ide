@@ -51,7 +51,10 @@
     tabDisguiseSelect: document.getElementById('tabDisguiseSelect'),
     customCodeStatus: document.getElementById('customCodeStatus'),
     btnImportCustomCode: document.getElementById('btnImportCustomCode'),
-    btnClearCustomCode: document.getElementById('btnClearCustomCode')
+    btnClearCustomCode: document.getElementById('btnClearCustomCode'),
+    customSitesRow: document.getElementById('customSitesRow'),
+    customSitesStatus: document.getElementById('customSitesStatus'),
+    btnClearCustomSites: document.getElementById('btnClearCustomSites')
   };
 
   let currentSettings = NS.mergeSettings();
@@ -312,6 +315,20 @@
 
     // 更新状态横幅与快捷动作
     renderPageStatus();
+    renderCustomSitesRow();
+  }
+
+  function renderCustomSitesRow() {
+    if (!els.customSitesRow || !els.customSitesStatus) return;
+    const builtins = new Set((NS.BUILTIN_AUTO_DOMAINS || ['nunubook.com', 'kanunu8.com', 'kanunu.org']).map((d) => d.toLowerCase()));
+    const extras = (Array.isArray(currentSettings.autoDomains) ? currentSettings.autoDomains : [])
+      .filter((d) => !builtins.has(String(d || '').toLowerCase().replace(/^www\./, '')));
+    if (extras.length > 0) {
+      els.customSitesRow.classList.remove('hidden');
+      els.customSitesStatus.textContent = `${extras.length} 个站点 (${extras.slice(0, 2).join(', ')})`;
+    } else {
+      els.customSitesRow.classList.add('hidden');
+    }
   }
 
   function absorbPageState(data) {
@@ -581,13 +598,22 @@
 
     if (els.btnImportCustomCode) {
       els.btnImportCustomCode.addEventListener('click', async () => {
-        const res = await sendToCurrentTab({ type: 'OPEN_CUSTOM_CODE_PICKER' });
+        const res = await sendToCurrentTab({ type: 'OPEN_CUSTOM_FOLDER_PICKER' });
         if (res && res.ok) {
           window.close();
         } else {
-          noticeMessage = '请先在小说阅读页启用 IDE，或直接点阅读页右上角文件夹上传图标导入';
+          noticeMessage = '请先在小说阅读页启用 IDE，或直接点阅读页右上角文件夹图标选择代码文件夹';
           renderPageStatus();
         }
+      });
+    }
+
+    if (els.btnClearCustomSites) {
+      els.btnClearCustomSites.addEventListener('click', async () => {
+        const builtins = (NS.BUILTIN_AUTO_DOMAINS || ['nunubook.com', 'kanunu8.com', 'kanunu.org']).slice();
+        await applyPatch({ autoDomains: builtins });
+        noticeMessage = '已清空其他自定义网站，仅保留默认小说站';
+        renderPageStatus();
       });
     }
 
@@ -608,7 +634,8 @@
     if (!els.customCodeStatus || !els.btnClearCustomCode) return;
     const hasCustom = Boolean(bank && Array.isArray(bank.files) && bank.files.length > 0);
     if (hasCustom) {
-      els.customCodeStatus.textContent = `本地 ${bank.files.length} 文件`;
+      const pname = bank.projectName ? `${bank.projectName} · ` : '';
+      els.customCodeStatus.textContent = `${pname}${bank.files.length} 文件`;
       els.customCodeStatus.classList.add('is-custom');
       els.btnClearCustomCode.classList.remove('hidden');
     } else {

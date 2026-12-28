@@ -31,6 +31,15 @@
       const targetDoc = doc || (typeof document !== 'undefined' ? document : null);
       const opts = options || {};
 
+      // 判断是否属于努努书坊专属域名（避免在首页/目录页/搜索页错误降级到 UniversalAdapter 导致误变身）
+      let isNunubookHost = false;
+      try {
+        const parsed = new URL(targetUrl);
+        isNunubookHost = /(^|\.)nunubook\.com$/i.test(parsed.hostname);
+      } catch (_) {
+        isNunubookHost = false;
+      }
+
       // 1. 优先尝试努努书坊专属适配器
       const nunubook = ensureAdapterName(NS.NunubookAdapter, 'nunubook');
       if (nunubook && typeof nunubook.isChapterPage === 'function') {
@@ -39,8 +48,13 @@
             return nunubook;
           }
         } catch (_) {
-          // 专属适配器异常时降级到通用适配器
+          // 专属适配器异常时继续
         }
+      }
+
+      // 努努书坊非章节页（首页、分类页、书籍简介目录页、搜索页）在自动模式下绝不误变身
+      if (isNunubookHost && !opts.force) {
+        return null;
       }
 
       // 2. 再尝试全网通用适配器

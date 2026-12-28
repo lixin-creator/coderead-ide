@@ -3068,19 +3068,21 @@
     },
 
     /**
-     * 解析用户导入的本地真实代码文件数组 [{ name, content }]，切分为可直接编织的结构化代码库
+     * 解析用户导入的本地真实代码文件数组 [{ name, relPath?, content }]，切分为可直接编织的结构化代码库
      */
-    parseCustomCodeFiles(rawFiles) {
+    parseCustomCodeFiles(rawFiles, options) {
       if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
         return null;
       }
 
-      const MAX_FILES = 15;
-      const MAX_FILE_CHARS = 60000;
-      const MAX_TOTAL_CHARS = 360000;
+      const opts = options || {};
+      const MAX_FILES = 30;
+      const MAX_FILE_CHARS = 50000;
+      const MAX_TOTAL_CHARS = 480000;
       let totalChars = 0;
       const parsedFiles = [];
       let totalSnippets = 0;
+      let inferredProjectName = String(opts.projectName || '').trim().slice(0, 48);
 
       const inferLang = (fileName) => {
         const lower = String(fileName || '').toLowerCase();
@@ -3093,7 +3095,22 @@
       for (let i = 0; i < rawFiles.length && parsedFiles.length < MAX_FILES; i += 1) {
         const item = rawFiles[i];
         if (!item || typeof item.content !== 'string') continue;
-        const name = String(item.name || `module_${i + 1}.ts`).trim().slice(0, 80);
+
+        const relRaw = String(item.relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        const relParts = relRaw ? relRaw.split('/').filter(Boolean) : [];
+        if (!inferredProjectName && relParts.length >= 2) {
+          inferredProjectName = relParts[0].slice(0, 48);
+        }
+        const folderHint =
+          relParts.length >= 3
+            ? relParts.slice(1, -1).join('/')
+            : relParts.length === 2
+              ? 'src'
+              : '';
+
+        const name = String(item.name || (relParts.length ? relParts[relParts.length - 1] : `module_${i + 1}.ts`))
+          .trim()
+          .slice(0, 80);
         const content = item.content.slice(0, MAX_FILE_CHARS);
         if (!content.trim()) continue;
         if (totalChars + content.length > MAX_TOTAL_CHARS && parsedFiles.length > 0) break;
@@ -3169,6 +3186,7 @@
         totalSnippets += snippets.length;
         parsedFiles.push({
           name,
+          folderHint,
           langId,
           headerLines: headerLines.slice(0, 16),
           snippets: snippets.slice(0, 60),
@@ -3182,7 +3200,7 @@
       return {
         files: parsedFiles,
         totalSnippets,
-        projectName: 'local-workspace',
+        projectName: inferredProjectName || 'local-workspace',
         updatedAt: Date.now()
       };
     }

@@ -32,7 +32,7 @@
         <div class="brand-text">
           <div class="brand-title-row">
             <span class="brand-name">CodeRead IDE</span>
-            <span class="brand-ver">v1.3</span>
+            <span class="brand-ver">v1.4</span>
           </div>
         </div>
       </div>
@@ -198,8 +198,18 @@
           <span class="custom-code-status" id="customCodeStatus">内置代码库</span>
         </div>
         <div class="custom-code-actions">
-          <button type="button" class="mini-code-btn is-primary" id="btnImportCustomCode" title="选择你本地的真实代码文件作为背景骨架代码">导入代码</button>
+          <button type="button" class="mini-code-btn is-primary" id="btnImportCustomCode" title="选择本地项目代码文件夹作为背景骨架代码（自动忽略 node_modules）">选文件夹</button>
           <button type="button" class="mini-code-btn hidden" id="btnClearCustomCode" title="清除已导入的本地代码，恢复内置模板">重置</button>
+        </div>
+      </div>
+
+      <div class="custom-code-row hidden" id="customSitesRow">
+        <div class="custom-code-info">
+          <span class="disguise-label">自定义网站</span>
+          <span class="custom-code-status" id="customSitesStatus">0 个站点</span>
+        </div>
+        <div class="custom-code-actions">
+          <button type="button" class="mini-code-btn" id="btnClearCustomSites" title="清空手动添加的其他网站白名单，只保留默认小说站">清空其他站</button>
         </div>
       </div>
     </section>

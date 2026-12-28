@@ -244,14 +244,23 @@
       this.els.commandText = cmdText;
 
       const tbRight = createEl('div', 'ide-titlebar-right');
-      this.els.btnImportCode = createSvgButton('ide-icon-btn', ICONS.importCode, '导入本地真实代码文件作为背景代码库（支持多选）');
+      this.els.btnImportCode = createSvgButton('ide-icon-btn', ICONS.importCode, '选择本地代码文件夹作为背景代码库');
       this.els.btnToggleSidebar = createSvgButton('ide-icon-btn', ICONS.sidebar, '切换左侧文件树 (Ctrl+B)');
       this.els.btnToggleTerminal = createSvgButton('ide-icon-btn', ICONS.terminal, '切换底部终端 (Ctrl+`)');
       this.els.btnToggleSettings = createSvgButton('ide-icon-btn', ICONS.sliders, '快速外观与阅读设置');
       this.els.btnBoss = createSvgButton('ide-icon-btn', ICONS.shield, '老板键：一键切换纯业务代码 (Alt+H 或双击 Esc)');
       this.els.btnRestore = createSvgButton('ide-icon-btn', ICONS.exit, '关闭伪装，恢复原网页 (Alt+Shift+I)');
 
-      // 隐藏的本地源码文件选择器（位于页面 Shadow DOM 内，避免浏览器弹窗失焦关闭）
+      // 隐藏的本地代码文件夹选择器（优先，支持整个代码库目录自动扫描过滤）
+      const codeFolderInput = createEl('input');
+      codeFolderInput.type = 'file';
+      codeFolderInput.multiple = true;
+      codeFolderInput.setAttribute('webkitdirectory', '');
+      codeFolderInput.setAttribute('directory', '');
+      codeFolderInput.style.display = 'none';
+      this.els.codeFolderInput = codeFolderInput;
+
+      // 隐藏的本地单/多文件源码选择器
       const codeFileInput = createEl('input');
       codeFileInput.type = 'file';
       codeFileInput.multiple = true;
@@ -265,6 +274,7 @@
       tbRight.appendChild(this.els.btnToggleSettings);
       tbRight.appendChild(this.els.btnBoss);
       tbRight.appendChild(this.els.btnRestore);
+      tbRight.appendChild(codeFolderInput);
       tbRight.appendChild(codeFileInput);
 
       titlebar.appendChild(tbLeft);
@@ -753,21 +763,25 @@
       // 6.5 本地自定义背景代码库
       const customGroup = createEl('div', 'ide-setting-group');
       const customLbl = createEl('div', 'ide-setting-label');
-      customLbl.appendChild(createEl('span', '', '背景代码库（导入自己真实代码）'));
+      customLbl.appendChild(createEl('span', '', '背景代码库（导入自己项目代码）'));
       const customVal = createEl('span', 'ide-setting-val', '内置代码库');
       customLbl.appendChild(customVal);
       customGroup.appendChild(customLbl);
 
       const customSeg = createEl('div', 'ide-seg-group');
-      const btnPopImport = createEl('button', 'ide-seg-btn is-active', '导入本地代码文件…');
+      const btnPopImportFolder = createEl('button', 'ide-seg-btn is-active', '选代码文件夹…');
+      btnPopImportFolder.type = 'button';
+      btnPopImportFolder.addEventListener('click', () => this.openCustomFolderPicker());
+      const btnPopImport = createEl('button', 'ide-seg-btn', '选文件…');
       btnPopImport.type = 'button';
       btnPopImport.addEventListener('click', () => this.openCustomCodePicker());
-      const btnPopClear = createEl('button', 'ide-seg-btn', '恢复内置库');
+      const btnPopClear = createEl('button', 'ide-seg-btn', '恢复内置');
       btnPopClear.type = 'button';
       btnPopClear.style.display = 'none';
       btnPopClear.addEventListener('click', () => {
         if (this.callbacks.onClearCustomCode) this.callbacks.onClearCustomCode();
       });
+      customSeg.appendChild(btnPopImportFolder);
       customSeg.appendChild(btnPopImport);
       customSeg.appendChild(btnPopClear);
       customGroup.appendChild(customSeg);
@@ -886,31 +900,10 @@
         }
       });
 
-      // 标题栏右侧按钮
-      on(this.els.btnImportCode, 'click', () => this.openCustomCodePicker());
-      on(this.els.codeFileInput, 'change', async () => {
-        const files = this.els.codeFileInput.files;
-        if (!files || files.length === 0) return;
-        const loaded = [];
-        for (let i = 0; i < files.length && i < 15; i += 1) {
-          const f = files[i];
-          if (f.size > 512 * 1024) continue;
-          try {
-            const content = await f.text();
-            loaded.push({ name: f.name, content });
-          } catch (_) {
-            // 忽略单个无法读取的文件
-          }
-        }
-        this.els.codeFileInput.value = '';
-        if (loaded.length === 0) {
-          this.showToast('未读取到有效的文本代码文件');
-          return;
-        }
-        if (this.callbacks.onImportCustomCode) {
-          this.callbacks.onImportCustomCode(loaded);
-        }
-      });
+      // 标题栏右侧按钮：默认选整个项目代码文件夹
+      on(this.els.btnImportCode, 'click', () => this.openCustomFolderPicker());
+      on(this.els.codeFolderInput, 'change', () => this._handleSelectedSourceFiles(this.els.codeFolderInput, true));
+      on(this.els.codeFileInput, 'change', () => this._handleSelectedSourceFiles(this.els.codeFileInput, false));
       on(this.els.btnToggleSidebar, 'click', () => {
         this._emitSetting({ showSidebar: !this.settings.showSidebar });
       });
@@ -1959,12 +1952,12 @@
       if (this.els.btnImportCode) {
         this.els.btnImportCode.classList.toggle('is-custom-active', hasCustom);
         this.els.btnImportCode.title = hasCustom
-          ? `已导入 ${this.customCodeBank.files.length} 个本地代码文件（点击重新导入）`
-          : '导入本地真实代码文件作为背景代码库（支持多选）';
+          ? `已加载 ${this.customCodeBank.projectName || '本地项目'} (${this.customCodeBank.files.length} 个源码文件，点击切换文件夹)`
+          : '选择本地代码文件夹作为背景代码库';
       }
       if (this.els.popCustomCodeVal) {
         this.els.popCustomCodeVal.textContent = hasCustom
-          ? `自定义 (${this.customCodeBank.files.length} 文件 · ${this.customCodeBank.totalSnippets || 0} 段)`
+          ? `${this.customCodeBank.projectName || '本地'} (${this.customCodeBank.files.length} 文件 · ${this.customCodeBank.totalSnippets || 0} 段)`
           : '内置代码库';
       }
       if (this.els.btnPopClearCustom) {
@@ -1972,10 +1965,71 @@
       }
     }
 
+    openCustomFolderPicker() {
+      if (this.els.codeFolderInput) {
+        this.els.codeFolderInput.value = '';
+        this.els.codeFolderInput.click();
+      }
+    }
+
     openCustomCodePicker() {
       if (this.els.codeFileInput) {
         this.els.codeFileInput.value = '';
         this.els.codeFileInput.click();
+      }
+    }
+
+    async _handleSelectedSourceFiles(inputEl, isFolderMode) {
+      const files = inputEl && inputEl.files;
+      if (!files || files.length === 0) return;
+
+      const IGNORE_DIRS_RE = /(?:^|\/)(?:node_modules|\.git|\.svn|\.hg|dist|build|out|target|__pycache__|\.venv|venv|env|\.next|\.nuxt|\.output|vendor|\.idea|\.vscode|coverage|bin|obj|pods|gradle|\.gradle|release|debug)(?:\/|$)/i;
+      const CODE_EXT_RE = /\.(?:ts|tsx|js|jsx|mjs|cjs|py|pyw|java|kt|kts|go|rs|c|cpp|cc|cxx|h|hpp|cs|php|rb|swift|scala|vue|svelte|sql|sh)$/i;
+      const IGNORE_FILE_RE = /(?:\.min\.js|\.min\.css|\.bundle\.js|\.d\.ts|package-lock.json|yarn\.lock|pnpm-lock\.yaml)$/i;
+
+      const candidates = [];
+      let rootFolderName = '';
+
+      for (let i = 0; i < files.length; i += 1) {
+        const f = files[i];
+        const rel = String(f.webkitRelativePath || f.name || '').replace(/\\/g, '/');
+        if (isFolderMode && !rootFolderName && rel.includes('/')) {
+          rootFolderName = rel.split('/')[0];
+        }
+        if (f.size < 80 || f.size > 256 * 1024) continue;
+        if (isFolderMode) {
+          if (IGNORE_DIRS_RE.test(rel)) continue;
+          if (!CODE_EXT_RE.test(f.name) || IGNORE_FILE_RE.test(f.name)) continue;
+        }
+        candidates.push({ file: f, relPath: rel });
+      }
+
+      candidates.sort((a, b) => {
+        const ideal = 8000;
+        return Math.abs(a.file.size - ideal) - Math.abs(b.file.size - ideal);
+      });
+      const picked = candidates.slice(0, 30);
+
+      const loaded = [];
+      for (let i = 0; i < picked.length; i += 1) {
+        const { file, relPath } = picked[i];
+        try {
+          const content = await file.text();
+          if (content.includes('\u0000')) continue;
+          loaded.push({ name: file.name, relPath, content });
+        } catch (_) {
+          // 忽略单个无法读取的文件
+        }
+      }
+
+      inputEl.value = '';
+      if (loaded.length === 0) {
+        this.showToast(isFolderMode ? '该文件夹中未找到可读取的常见源码文件（已自动跳过 node_modules 等目录）' : '未读取到有效的文本代码文件');
+        return;
+      }
+
+      if (this.callbacks.onImportCustomCode) {
+        this.callbacks.onImportCustomCode(loaded, { projectName: rootFolderName });
       }
     }
 
