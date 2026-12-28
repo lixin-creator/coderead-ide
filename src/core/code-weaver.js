@@ -2800,7 +2800,7 @@
         let customCursor = 0;
 
         if (Array.isArray(chosenFile.headerLines) && chosenFile.headerLines.length > 0) {
-          customBuilder.addCodeBlock(chosenFile.headerLines, 'imports', 'imports & declarations', 'header');
+          customBuilder.addCodeBlock(chosenFile.headerLines.slice(0, 7), 'imports', 'imports & declarations', 'header');
           customBuilder.addBlank(0);
         }
 
@@ -2810,9 +2810,29 @@
           `@file ${chosenFile.name}`
         ]);
 
+        // 统一缩进基准（让正文注释与穿插的真实代码垂直对齐、视觉整洁清爽）
+        const indentUnit = customLang === 'python' || customLang === 'java' ? '    ' : '  ';
+        const normalizeSnippetForDisplay = (rawLines, maxLines) => {
+          const picked = rawLines.slice(0, maxLines);
+          let minLead = Infinity;
+          for (let i = 0; i < picked.length; i += 1) {
+            const m = picked[i].match(/^(\s*)/);
+            const lead = m ? m[1].length : 0;
+            if (lead < minLead) minLead = lead;
+          }
+          if (!Number.isFinite(minLead)) minLead = 0;
+          return picked.map((l) => {
+            const rel = l.slice(minLead);
+            // 控制相对嵌套最多 2 级，防止视觉缩进忽左忽右
+            const relMatch = rel.match(/^(\s*)(.*)$/);
+            const clampedIndent = relMatch ? ' '.repeat(Math.min(relMatch[1].length, 4)) + relMatch[2] : rel;
+            return indentUnit + clampedIndent;
+          });
+        };
+
         let cpIdx = 0;
         const maxSnipLines =
-          densityProfile.variant === 'short' ? 4 : densityProfile.variant === 'long' ? 8 : 6;
+          densityProfile.variant === 'short' ? 2 : densityProfile.variant === 'long' ? 4 : 3;
         while (cpIdx < paragraphs.length) {
           const targetMinParas = randInt(rng, densityProfile.minStep, densityProfile.maxStep);
           const group = [];
@@ -2840,14 +2860,14 @@
           if (allCustomSnippets.length > 0) {
             const rawSnip = allCustomSnippets[customOrder[customCursor % customOrder.length]];
             customCursor += 1;
-            const sliced = rawSnip.slice(0, maxSnipLines);
-            customBuilder.addCodeBlock(sliced, 'code_block', sliced[0].trim().slice(0, 48), 'code');
+            const aligned = normalizeSnippetForDisplay(rawSnip, maxSnipLines);
+            customBuilder.addCodeBlock(aligned, 'code_block', aligned[0].trim().slice(0, 48), 'code');
             customBuilder.addBlank(1);
           }
         }
 
         if (Array.isArray(chosenFile.footerLines) && chosenFile.footerLines.length > 0) {
-          customBuilder.addCodeBlock(chosenFile.footerLines, null, null, 'code');
+          customBuilder.addCodeBlock(normalizeSnippetForDisplay(chosenFile.footerLines, 3), null, null, 'code');
         }
 
         let cNovelLines = 0;
@@ -3122,37 +3142,64 @@
           .split('\n')
           .map((l) => l.replace(/\t/g, '  ').replace(/\s+$/, ''));
 
-        const cleanLines = rawLines.filter((l) => l.length <= 180);
-        if (cleanLines.length < 3) continue;
+        // 清洗规则：剔除原代码里的所有注释、含中文字符的行、超长压缩行与纯符号残片，
+        // 保证屏幕上只有小说正文是中文注释，彻底消除阅读干扰与视觉杂乱
+        const HAS_CJK_RE = /[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/;
+        const COMMENT_LINE_RE = /^(?:\/\/|\/\*|\*\/|\*(?:\s|$)|#|"""|'''|<!--|-->|--\s)/;
+        const NOISE_SYM_RE = /^[{}()\[\];,.\s]+$/;
+        const BAD_START_RE = /^(?:[})\],;.]|else\b|catch\b|finally\b)/;
 
+        const isCleanCodeLine = (line) => {
+          const t = line.trim();
+          if (!t) return false;
+          if (t.length < 6 || line.length > 88) return false;
+          if (HAS_CJK_RE.test(t)) return false;
+          if (COMMENT_LINE_RE.test(t)) return false;
+          if (NOISE_SYM_RE.test(t)) return false;
+          // 剔除内联中文或过长纯字符串常量
+          if (/['"`][^'"`]{48,}['"`]/.test(t)) return false;
+          return true;
+        };
+
+        // 1. 提取精简干净的文件头（优先 import / package / from / class / interface 声明，最多 7 行）
         const headerLines = [];
         let headerEnd = 0;
-        for (let k = 0; k < Math.min(24, cleanLines.length); k += 1) {
-          const t = cleanLines[k].trim();
+        for (let k = 0; k < Math.min(40, rawLines.length); k += 1) {
+          const line = rawLines[k];
+          const t = line.trim();
           if (!t) {
-            if (headerLines.length >= 6) {
+            if (headerLines.length >= 4) {
               headerEnd = k + 1;
               break;
             }
             continue;
           }
-          headerLines.push(cleanLines[k]);
-          headerEnd = k + 1;
-          if (headerLines.length >= 14) break;
+          if (
+            isCleanCodeLine(line) &&
+            /^(?:import\b|from\s+|package\s+|export\s+(?:interface|type|class|const|async|function)|public\s+|private\s+|class\s+|interface\s+|type\s+|func\s+|def\s+|const\s+|let\s+|using\s+|#include)/.test(t)
+          ) {
+            headerLines.push(line.replace(/^\s+/, ''));
+            headerEnd = k + 1;
+            if (headerLines.length >= 7) break;
+          }
         }
 
+        // 2. 提取短小整齐、可直接对齐的 2~4 行纯英文业务代码段
         const snippets = [];
         let buf = [];
         const flushBuf = () => {
-          if (buf.length === 0) return;
-          const hasRealCode = buf.some((l) => {
-            const tr = l.trim();
-            return tr && !/^(\/\/|\/\*|\*|#|"""|''')/.test(tr);
-          });
-          if (hasRealCode && buf.length >= 2) {
-            for (let s = 0; s < buf.length; s += 8) {
-              const chunk = buf.slice(s, s + 8);
-              if (chunk.length >= 2) {
+          if (buf.length < 2) {
+            buf = [];
+            return;
+          }
+          // 去掉开头不合法的残片行（如孤立 } / else / catch）
+          while (buf.length > 0 && BAD_START_RE.test(buf[0].trim())) {
+            buf.shift();
+          }
+          if (buf.length >= 2) {
+            for (let s = 0; s < buf.length; s += 4) {
+              const chunk = buf.slice(s, s + 4);
+              if (chunk.length >= 2 && !BAD_START_RE.test(chunk[0].trim())) {
                 snippets.push(chunk);
               }
             }
@@ -3160,36 +3207,49 @@
           buf = [];
         };
 
-        for (let k = headerEnd; k < cleanLines.length; k += 1) {
-          const line = cleanLines[k];
-          if (!line.trim()) {
-            flushBuf();
-          } else {
-            buf.push(line);
-            if (buf.length >= 9) flushBuf();
+        let inBlockComment = false;
+        for (let k = headerEnd; k < rawLines.length; k += 1) {
+          const line = rawLines[k];
+          const t = line.trim();
+          if (inBlockComment) {
+            if (t.includes('*/')) inBlockComment = false;
+            continue;
           }
+          if (t.startsWith('/*')) {
+            if (!t.includes('*/')) inBlockComment = true;
+            flushBuf();
+            continue;
+          }
+          if (!t) {
+            flushBuf();
+            continue;
+          }
+          if (!isCleanCodeLine(line)) {
+            flushBuf();
+            continue;
+          }
+          buf.push(line);
+          if (buf.length >= 4) flushBuf();
         }
         flushBuf();
 
-        if (snippets.length === 0) {
-          const nonEmpty = cleanLines.filter((l) => l.trim().length > 0);
-          for (let s = 0; s < nonEmpty.length; s += 5) {
-            const chunk = nonEmpty.slice(s, s + 5);
-            if (chunk.length >= 2) snippets.push(chunk);
-          }
-        }
+        if (snippets.length === 0 && headerLines.length === 0) continue;
 
-        const nonEmptyTail = cleanLines.filter((l) => l.trim().length > 0);
-        const footerLines = nonEmptyTail.slice(-4);
-        const bossLines = cleanLines.slice(0, 130);
+        // 3. 尾部精简收尾行
+        const footerLines = snippets.length > 0 ? snippets[snippets.length - 1].slice(0, 2) : [];
+
+        // 4. 老板键完整真实代码原文（同样过滤掉中文字符保证老板键纯英文安全，最多 120 行）
+        const bossLines = rawLines
+          .filter((l) => l.length <= 140 && !HAS_CJK_RE.test(l))
+          .slice(0, 120);
 
         totalSnippets += snippets.length;
         parsedFiles.push({
           name,
           folderHint,
           langId,
-          headerLines: headerLines.slice(0, 16),
-          snippets: snippets.slice(0, 60),
+          headerLines: headerLines.slice(0, 7),
+          snippets: snippets.slice(0, 40),
           footerLines,
           bossLines
         });
@@ -3197,9 +3257,28 @@
 
       if (parsedFiles.length === 0) return null;
 
+      // 锁定仓库主语言（只保留占比最高的主语言文件，防止 Python/TS/Java 混在一页显得杂乱）
+      const langCounts = {};
+      for (let i = 0; i < parsedFiles.length; i += 1) {
+        const lid = parsedFiles[i].langId || 'typescript';
+        langCounts[lid] = (langCounts[lid] || 0) + 1;
+      }
+      let dominantLang = parsedFiles[0].langId || 'typescript';
+      let maxCount = 0;
+      Object.keys(langCounts).forEach((k) => {
+        if (langCounts[k] > maxCount) {
+          maxCount = langCounts[k];
+          dominantLang = k;
+        }
+      });
+
+      const unifiedFiles = parsedFiles.filter((f) => f.langId === dominantLang);
+      const finalFiles = unifiedFiles.length > 0 ? unifiedFiles : parsedFiles;
+      const finalSnippets = finalFiles.reduce((acc, f) => acc + f.snippets.length, 0);
+
       return {
-        files: parsedFiles,
-        totalSnippets,
+        files: finalFiles,
+        totalSnippets: finalSnippets,
         projectName: inferredProjectName || 'local-workspace',
         updatedAt: Date.now()
       };

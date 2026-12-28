@@ -251,7 +251,7 @@
       this.els.btnBoss = createSvgButton('ide-icon-btn', ICONS.shield, '老板键：一键切换纯业务代码 (Alt+H 或双击 Esc)');
       this.els.btnRestore = createSvgButton('ide-icon-btn', ICONS.exit, '关闭伪装，恢复原网页 (Alt+Shift+I)');
 
-      // 隐藏的本地代码文件夹选择器（优先，支持整个代码库目录自动扫描过滤）
+      // 隐藏的本地代码库目录选择器（统一单按钮，自动过滤无关文件）
       const codeFolderInput = createEl('input');
       codeFolderInput.type = 'file';
       codeFolderInput.multiple = true;
@@ -260,14 +260,6 @@
       codeFolderInput.style.display = 'none';
       this.els.codeFolderInput = codeFolderInput;
 
-      // 隐藏的本地单/多文件源码选择器
-      const codeFileInput = createEl('input');
-      codeFileInput.type = 'file';
-      codeFileInput.multiple = true;
-      codeFileInput.accept = '.ts,.tsx,.js,.jsx,.mjs,.cjs,.py,.java,.go,.rs,.c,.cpp,.h,.hpp,.cs,.php,.rb,.kt,.swift,.vue,.svelte,.sql,.sh,.txt';
-      codeFileInput.style.display = 'none';
-      this.els.codeFileInput = codeFileInput;
-
       tbRight.appendChild(this.els.btnImportCode);
       tbRight.appendChild(this.els.btnToggleSidebar);
       tbRight.appendChild(this.els.btnToggleTerminal);
@@ -275,7 +267,6 @@
       tbRight.appendChild(this.els.btnBoss);
       tbRight.appendChild(this.els.btnRestore);
       tbRight.appendChild(codeFolderInput);
-      tbRight.appendChild(codeFileInput);
 
       titlebar.appendChild(tbLeft);
       titlebar.appendChild(tbCenter);
@@ -760,7 +751,7 @@
       });
       pop.appendChild(togglesGroup);
 
-      // 6.5 本地自定义背景代码库
+      // 6.5 本地自定义背景代码库（统一单按钮）
       const customGroup = createEl('div', 'ide-setting-group');
       const customLbl = createEl('div', 'ide-setting-label');
       customLbl.appendChild(createEl('span', '', '背景代码库（导入自己项目代码）'));
@@ -769,20 +760,16 @@
       customGroup.appendChild(customLbl);
 
       const customSeg = createEl('div', 'ide-seg-group');
-      const btnPopImportFolder = createEl('button', 'ide-seg-btn is-active', '选代码文件夹…');
+      const btnPopImportFolder = createEl('button', 'ide-seg-btn is-active', '导入代码库…');
       btnPopImportFolder.type = 'button';
       btnPopImportFolder.addEventListener('click', () => this.openCustomFolderPicker());
-      const btnPopImport = createEl('button', 'ide-seg-btn', '选文件…');
-      btnPopImport.type = 'button';
-      btnPopImport.addEventListener('click', () => this.openCustomCodePicker());
-      const btnPopClear = createEl('button', 'ide-seg-btn', '恢复内置');
+      const btnPopClear = createEl('button', 'ide-seg-btn', '恢复内置库');
       btnPopClear.type = 'button';
       btnPopClear.style.display = 'none';
       btnPopClear.addEventListener('click', () => {
         if (this.callbacks.onClearCustomCode) this.callbacks.onClearCustomCode();
       });
       customSeg.appendChild(btnPopImportFolder);
-      customSeg.appendChild(btnPopImport);
       customSeg.appendChild(btnPopClear);
       customGroup.appendChild(customSeg);
       pop.appendChild(customGroup);
@@ -900,10 +887,9 @@
         }
       });
 
-      // 标题栏右侧按钮：默认选整个项目代码文件夹
+      // 标题栏右侧按钮：统一选择代码库目录
       on(this.els.btnImportCode, 'click', () => this.openCustomFolderPicker());
       on(this.els.codeFolderInput, 'change', () => this._handleSelectedSourceFiles(this.els.codeFolderInput, true));
-      on(this.els.codeFileInput, 'change', () => this._handleSelectedSourceFiles(this.els.codeFileInput, false));
       on(this.els.btnToggleSidebar, 'click', () => {
         this._emitSetting({ showSidebar: !this.settings.showSidebar });
       });
@@ -1973,10 +1959,7 @@
     }
 
     openCustomCodePicker() {
-      if (this.els.codeFileInput) {
-        this.els.codeFileInput.value = '';
-        this.els.codeFileInput.click();
-      }
+      this.openCustomFolderPicker();
     }
 
     async _handleSelectedSourceFiles(inputEl, isFolderMode) {
