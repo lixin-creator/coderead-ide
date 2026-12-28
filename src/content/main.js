@@ -23,6 +23,7 @@
   let settings = NS.mergeSettings ? NS.mergeSettings() : Object.assign({}, NS.DEFAULT_SETTINGS);
   let progressMap = {};
   let bookshelf = [];
+  let domainProfile = null;
   let activeAdapter = null;
   let isMounted = false;
   let ideVisible = false;
@@ -377,7 +378,7 @@
       return null;
     }
     const enriched = enrichChapterIndex(chapter, currentCatalog);
-    return NS.CodeWeaver.weaveChapter(enriched, settings);
+    return NS.CodeWeaver.weaveChapter(enriched, settings, domainProfile);
   }
 
   /**
@@ -560,12 +561,15 @@
         onSearchBooks: (query) => searchBooksViaBackground(query),
         onOpenBook: (item) => openBookFromQuickOpen(item),
         onRemoveShelfItem: (item) => removeBookshelfItem(item),
+        onImportDomainRepo: (files, opts) => handleImportDomainRepo(files, opts),
+        onClearDomainProfile: () => handleClearDomainProfile(),
         onScrollProgress: (_pct, scrollTop, maxScroll) => {
           const ratio = maxScroll > 0 ? scrollTop / maxScroll : 0;
           scheduleSaveProgress(ratio);
         }
       });
       renderer.setBookshelf(bookshelf);
+      renderer.setDomainProfile(domainProfile);
 
       if (!popstateBound) {
         popstateBound = true;
@@ -672,6 +676,7 @@
 
     renderer.applySettings(settings);
     renderer.setBookshelf(bookshelf);
+    renderer.setDomainProfile(domainProfile);
     currentWovenDoc = weaveCurrentChapter(currentChapter);
     renderer.renderChapter(currentChapter, currentWovenDoc, currentCatalog);
     recordToBookshelf(currentChapter);
@@ -1010,6 +1015,16 @@
           return false;
         }
 
+        if (msg.type === 'OPEN_DOMAIN_PICKER') {
+          if (isIdeCurrentlyActive() && renderer) {
+            renderer.openDomainRepoPicker();
+            sendResponse({ ok: true });
+          } else {
+            sendResponse({ ok: false, reason: 'ide_not_active' });
+          }
+          return false;
+        }
+
         if (msg.type === 'NAV_CHAPTER' || msg.type === 'NAVIGATE_CHAPTER') {
           const dir = msg.direction === 'prev' ? 'prev' : 'next';
           if (!isIdeCurrentlyActive()) {
@@ -1028,14 +1043,68 @@
 
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
       chrome.storage.onChanged.addListener((changes, areaName) => {
-        if (areaName !== 'local' || !changes[NS.STORAGE_KEY]) return;
-        const prev = settings;
-        const next = NS.mergeSettings
-          ? NS.mergeSettings(changes[NS.STORAGE_KEY].newValue)
-          : Object.assign({}, NS.DEFAULT_SETTINGS, changes[NS.STORAGE_KEY].newValue || {});
-        settings = next;
-        applySettingsDiff(prev, next);
+        if (areaName !== 'local') return;
+        const domainKey = NS.DOMAIN_PROFILE_KEY || 'coderead_ide_domain_profile_v1';
+        if (changes[domainKey]) {
+          const val = changes[domainKey].newValue;
+          domainProfile = val && Array.isArray(val.fileNames) && val.fileNames.length > 0 ? val : null;
+          refreshAfterDomainChange();
+        }
+        if (changes[NS.STORAGE_KEY]) {
+          const prev = settings;
+          const next = NS.mergeSettings
+            ? NS.mergeSettings(changes[NS.STORAGE_KEY].newValue)
+            : Object.assign({}, NS.DEFAULT_SETTINGS, changes[NS.STORAGE_KEY].newValue || {});
+          settings = next;
+          applySettingsDiff(prev, next);
+        }
       });
+    }
+  }
+
+  function refreshAfterDomainChange() {
+    if (!isMounted || !renderer) return;
+    renderer.setDomainProfile(domainProfile);
+    if (!currentChapter) return;
+    const savedRatio = renderer.getScrollRatio();
+    currentWovenDoc = weaveCurrentChapter(currentChapter);
+    if (bossMode) {
+      renderer.bossDoc = renderer._generateSafeBossDoc();
+      renderer._renderDocument(renderer.bossDoc, true);
+      renderer._renderChrome(renderer.bossDoc, true);
+      renderer._renderSidebarTree();
+    } else {
+      renderer.renderChapter(currentChapter, currentWovenDoc, currentCatalog);
+      renderer.setScrollRatio(savedRatio);
+    }
+    updateTabDisguise();
+  }
+
+  async function handleImportDomainRepo(rawFiles, opts) {
+    if (!NS.CodeWeaver || typeof NS.CodeWeaver.extractDomainProfile !== 'function') return;
+    const profile = NS.CodeWeaver.extractDomainProfile(rawFiles, opts);
+    if (!profile) {
+      if (renderer) renderer.showToast('未提取到有效的项目源码文件');
+      return;
+    }
+    const domainKey = NS.DOMAIN_PROFILE_KEY || 'coderead_ide_domain_profile_v1';
+    domainProfile = profile;
+    await storageSet({ [domainKey]: profile });
+    refreshAfterDomainChange();
+    if (renderer) {
+      renderer.showToast(`已提取「${profile.projectName}」风格（${profile.fileNames.length} 文件 · ${profile.extractedSymbolCount} 符号）`);
+      renderer.appendTerminalLog(`workspace: synced domain profile "${profile.projectName}" (${profile.language})`, 'ok');
+    }
+  }
+
+  async function handleClearDomainProfile() {
+    const domainKey = NS.DOMAIN_PROFILE_KEY || 'coderead_ide_domain_profile_v1';
+    domainProfile = null;
+    await storageSet({ [domainKey]: null });
+    refreshAfterDomainChange();
+    if (renderer) {
+      renderer.showToast('已恢复内置默认代码风格');
+      renderer.appendTerminalLog('workspace: restored default templates', 'info');
     }
   }
 
@@ -1137,7 +1206,8 @@
   function ensureStorageLoaded() {
     if (!storageReadyPromise) {
       const shelfKey = NS.SHELF_KEY || 'coderead_ide_bookshelf_v1';
-      storageReadyPromise = storageGet([NS.STORAGE_KEY, NS.PROGRESS_KEY, shelfKey]).then((stored) => {
+      const domainKey = NS.DOMAIN_PROFILE_KEY || 'coderead_ide_domain_profile_v1';
+      storageReadyPromise = storageGet([NS.STORAGE_KEY, NS.PROGRESS_KEY, shelfKey, domainKey]).then((stored) => {
         settings = NS.mergeSettings
           ? NS.mergeSettings(stored[NS.STORAGE_KEY])
           : Object.assign({}, NS.DEFAULT_SETTINGS, stored[NS.STORAGE_KEY] || {});
@@ -1145,6 +1215,8 @@
           ? stored[NS.PROGRESS_KEY]
           : {};
         bookshelf = Array.isArray(stored[shelfKey]) ? stored[shelfKey] : [];
+        const rawProfile = stored[domainKey];
+        domainProfile = rawProfile && Array.isArray(rawProfile.fileNames) && rawProfile.fileNames.length > 0 ? rawProfile : null;
       });
     }
     return storageReadyPromise;

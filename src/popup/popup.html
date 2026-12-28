@@ -32,7 +32,7 @@
         <div class="brand-text">
           <div class="brand-title-row">
             <span class="brand-name">CodeRead IDE</span>
-            <span class="brand-ver">v1.5</span>
+            <span class="brand-ver">v1.6</span>
           </div>
         </div>
       </div>
@@ -190,6 +190,17 @@
           <option value="idea">IntelliJ IDEA</option>
           <option value="off">关闭伪装</option>
         </select>
+      </div>
+
+      <div class="custom-code-row">
+        <div class="custom-code-info">
+          <span class="disguise-label">项目风格</span>
+          <span class="custom-code-status" id="domainProfileStatus">内置默认</span>
+        </div>
+        <div class="custom-code-actions">
+          <button type="button" class="mini-code-btn is-primary" id="btnImportDomain" title="提取本地项目的真实文件名/类名/方法名，与内置高质量骨架合成">导入项目</button>
+          <button type="button" class="mini-code-btn hidden" id="btnClearDomain" title="恢复内置默认项目风格">重置</button>
+        </div>
       </div>
 
       <div class="custom-code-row hidden" id="customSitesRow">

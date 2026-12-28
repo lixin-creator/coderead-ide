@@ -49,6 +49,9 @@
     chipMinimap: document.getElementById('chipMinimap'),
     chipTerminal: document.getElementById('chipTerminal'),
     tabDisguiseSelect: document.getElementById('tabDisguiseSelect'),
+    domainProfileStatus: document.getElementById('domainProfileStatus'),
+    btnImportDomain: document.getElementById('btnImportDomain'),
+    btnClearDomain: document.getElementById('btnClearDomain'),
     customSitesRow: document.getElementById('customSitesRow'),
     customSitesStatus: document.getElementById('customSitesStatus'),
     btnClearCustomSites: document.getElementById('btnClearCustomSites')
@@ -593,6 +596,30 @@
       applyPatch({ tabDisguise: els.tabDisguiseSelect.value });
     });
 
+    if (els.btnImportDomain) {
+      els.btnImportDomain.addEventListener('click', async () => {
+        const res = await sendToCurrentTab({ type: 'OPEN_DOMAIN_PICKER' });
+        if (res && res.ok) {
+          window.close();
+        } else {
+          noticeMessage = '请先在小说阅读页启用 IDE，或直接点阅读页右上角文件夹图标导入';
+          renderPageStatus();
+        }
+      });
+    }
+
+    if (els.btnClearDomain) {
+      els.btnClearDomain.addEventListener('click', async () => {
+        const domainKey = NS.DOMAIN_PROFILE_KEY || 'coderead_ide_domain_profile_v1';
+        try {
+          await chrome.storage.local.set({ [domainKey]: null });
+        } catch (_) {
+          // ignore
+        }
+        renderDomainProfileStatus(null);
+      });
+    }
+
     if (els.btnClearCustomSites) {
       els.btnClearCustomSites.addEventListener('click', async () => {
         const builtins = (NS.BUILTIN_AUTO_DOMAINS || ['nunubook.com', 'kanunu8.com', 'kanunu.org']).slice();
@@ -603,17 +630,34 @@
     }
   }
 
+  function renderDomainProfileStatus(profile) {
+    if (!els.domainProfileStatus || !els.btnClearDomain) return;
+    const has = Boolean(profile && Array.isArray(profile.fileNames) && profile.fileNames.length > 0);
+    if (has) {
+      els.domainProfileStatus.textContent = `${profile.projectName} · ${profile.fileNames.length} 文件`;
+      els.domainProfileStatus.classList.add('is-custom');
+      els.btnClearDomain.classList.remove('hidden');
+    } else {
+      els.domainProfileStatus.textContent = '内置默认';
+      els.domainProfileStatus.classList.remove('is-custom');
+      els.btnClearDomain.classList.add('hidden');
+    }
+  }
+
   async function init() {
     renderThemeCards();
     renderLanguagePills();
     bindEvents();
 
-    // 1. 先读取本地保存的设置并渲染 UI
+    // 1. 先读取本地保存的设置与项目风格并渲染 UI
+    const domainKey = NS.DOMAIN_PROFILE_KEY || 'coderead_ide_domain_profile_v1';
     try {
-      const stored = await chrome.storage.local.get([NS.STORAGE_KEY]);
+      const stored = await chrome.storage.local.get([NS.STORAGE_KEY, domainKey]);
       currentSettings = NS.mergeSettings(stored && stored[NS.STORAGE_KEY]);
+      renderDomainProfileStatus(stored && stored[domainKey]);
     } catch (_) {
       currentSettings = NS.mergeSettings();
+      renderDomainProfileStatus(null);
     }
     renderSettingsUI();
 

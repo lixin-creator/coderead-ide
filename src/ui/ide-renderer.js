@@ -80,6 +80,7 @@
     terminal: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="2.2" width="12.4" height="11.6" rx="1.4"/><polyline points="4.5,6.2 6.8,8.1 4.5,10"/><line x1="8.2" y1="10" x2="11.5" y2="10"/></svg>',
     sliders: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><line x1="2.5" y1="4.5" x2="13.5" y2="4.5"/><circle cx="6" cy="4.5" r="1.4" fill="currentColor"/><line x1="2.5" y1="8.2" x2="13.5" y2="8.2"/><circle cx="10.5" cy="8.2" r="1.4" fill="currentColor"/><line x1="2.5" y1="11.9" x2="13.5" y2="11.9"/><circle cx="7.5" cy="11.9" r="1.4" fill="currentColor"/></svg>',
     shield: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"><path d="M8 1.8l5 2v4.1c0 3.2-2.2 5.4-5 6.3-2.8-.9-5-3.1-5-6.3V3.8l5-2z"/><path d="M5.8 8.2l1.5 1.5 3-3.1" stroke-linecap="round"/></svg>',
+    importRepo: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 4.2A1.2 1.2 0 0 1 3.4 3h3l1.3 1.4h4.9a1.2 1.2 0 0 1 1.2 1.2v6.2a1.2 1.2 0 0 1-1.2 1.2H3.4a1.2 1.2 0 0 1-1.2-1.2V4.2z"/><path d="M8 10.6V6.8"/><polyline points="6.2,8.4 8,6.6 9.8,8.4"/></svg>',
     exit: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M6.2 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h2.7"/><polyline points="10.2,5 13.5,8 10.2,11"/><line x1="6.5" y1="8" x2="13.2" y2="8"/></svg>',
     prev: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="10,3.5 5.5,8 10,12.5"/></svg>',
     next: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6,3.5 10.5,8 6,12.5"/></svg>',
@@ -171,6 +172,7 @@
       this.settingsOpen = false;
       this.quickOpenOpen = false;
       this.bookshelf = [];
+      this.domainProfile = null;
       this._qoItems = [];
       this._qoSelectedIndex = 0;
       this._qoSearching = false;
@@ -242,17 +244,29 @@
       this.els.commandText = cmdText;
 
       const tbRight = createEl('div', 'ide-titlebar-right');
+      this.els.btnImportRepo = createSvgButton('ide-icon-btn', ICONS.importRepo, '导入本地项目风格（提取真实文件名/类名/方法名，保持工整代码结构）');
       this.els.btnToggleSidebar = createSvgButton('ide-icon-btn', ICONS.sidebar, '切换左侧文件树 (Ctrl+B)');
       this.els.btnToggleTerminal = createSvgButton('ide-icon-btn', ICONS.terminal, '切换底部终端 (Ctrl+`)');
       this.els.btnToggleSettings = createSvgButton('ide-icon-btn', ICONS.sliders, '快速外观与阅读设置');
       this.els.btnBoss = createSvgButton('ide-icon-btn', ICONS.shield, '老板键：一键切换纯业务代码 (Alt+H 或双击 Esc)');
       this.els.btnRestore = createSvgButton('ide-icon-btn', ICONS.exit, '关闭伪装，恢复原网页 (Alt+Shift+I)');
 
+      // 统一样本目录选择器（单按钮）
+      const repoFolderInput = createEl('input');
+      repoFolderInput.type = 'file';
+      repoFolderInput.multiple = true;
+      repoFolderInput.setAttribute('webkitdirectory', '');
+      repoFolderInput.setAttribute('directory', '');
+      repoFolderInput.style.display = 'none';
+      this.els.repoFolderInput = repoFolderInput;
+
+      tbRight.appendChild(this.els.btnImportRepo);
       tbRight.appendChild(this.els.btnToggleSidebar);
       tbRight.appendChild(this.els.btnToggleTerminal);
       tbRight.appendChild(this.els.btnToggleSettings);
       tbRight.appendChild(this.els.btnBoss);
       tbRight.appendChild(this.els.btnRestore);
+      tbRight.appendChild(repoFolderInput);
 
       titlebar.appendChild(tbLeft);
       titlebar.appendChild(tbCenter);
@@ -737,6 +751,32 @@
       });
       pop.appendChild(togglesGroup);
 
+      // 6.5 项目语义风格（统一单按钮）
+      const domainGroup = createEl('div', 'ide-setting-group');
+      const domainLbl = createEl('div', 'ide-setting-label');
+      domainLbl.appendChild(createEl('span', '', '项目代码风格（语义提取）'));
+      const domainVal = createEl('span', 'ide-setting-val', '内置默认');
+      domainLbl.appendChild(domainVal);
+      domainGroup.appendChild(domainLbl);
+
+      const domainSeg = createEl('div', 'ide-seg-group');
+      const btnPopDomain = createEl('button', 'ide-seg-btn is-active', '导入本地项目…');
+      btnPopDomain.type = 'button';
+      btnPopDomain.addEventListener('click', () => this.openDomainRepoPicker());
+      const btnPopDomainClear = createEl('button', 'ide-seg-btn', '恢复内置');
+      btnPopDomainClear.type = 'button';
+      btnPopDomainClear.style.display = 'none';
+      btnPopDomainClear.addEventListener('click', () => {
+        if (this.callbacks.onClearDomainProfile) this.callbacks.onClearDomainProfile();
+      });
+      domainSeg.appendChild(btnPopDomain);
+      domainSeg.appendChild(btnPopDomainClear);
+      domainGroup.appendChild(domainSeg);
+      pop.appendChild(domainGroup);
+
+      this.els.popDomainVal = domainVal;
+      this.els.btnPopDomainClear = btnPopDomainClear;
+
       // 7. 一键还原原网页
       const restoreGroup = createEl('div', 'ide-setting-group');
       const restoreSeg = createEl('div', 'ide-seg-group');
@@ -848,6 +888,8 @@
       });
 
       // 标题栏右侧按钮
+      on(this.els.btnImportRepo, 'click', () => this.openDomainRepoPicker());
+      on(this.els.repoFolderInput, 'change', () => this._handleRepoFolderSelected());
       on(this.els.btnToggleSidebar, 'click', () => {
         this._emitSetting({ showSidebar: !this.settings.showSidebar });
       });
@@ -1274,7 +1316,7 @@
 
     _generateSafeBossDoc() {
       if (NS.CodeWeaver && typeof NS.CodeWeaver.generateBossCode === 'function') {
-        return NS.CodeWeaver.generateBossCode(this.settings.language);
+        return NS.CodeWeaver.generateBossCode(this.settings.language, this.domainProfile);
       }
       const langMeta = getLangMeta(this.settings.language);
       return {
@@ -1440,8 +1482,8 @@
 
       const tabs = [];
       if (isBoss) {
-        const f0 = NS.getFakeFileName ? NS.getFakeFileName(2, langId) : 'config.ts';
-        const f2 = NS.getFakeFileName ? NS.getFakeFileName(5, langId) : 'types.ts';
+        const f0 = this._getFileNameForIndex(2, langId);
+        const f2 = this._getFileNameForIndex(5, langId);
         tabs.push({ name: f0, url: '', active: false });
         tabs.push({ name: currentFileName, url: '', active: true });
         tabs.push({ name: f2, url: '', active: false });
@@ -1452,7 +1494,7 @@
         const prevUrl = this.chapterData && this.chapterData.prevUrl;
         if (prevUrl) {
           const prevIdx = curIdx > 0 ? curIdx - 1 : Math.max(0, curIdx);
-          const prevName = NS.getFakeFileName ? NS.getFakeFileName(prevIdx, langId) : 'prev_module.ts';
+          const prevName = this._getFileNameForIndex(prevIdx, langId);
           const prevTitle = curIdx > 0 && chapters[curIdx - 1] ? chapters[curIdx - 1].title : '上一章';
           tabs.push({ name: prevName, url: prevUrl, active: false, tooltip: prevTitle });
         }
@@ -1467,14 +1509,14 @@
         const nextUrl = this.chapterData && this.chapterData.nextUrl;
         if (nextUrl) {
           const nextIdx = curIdx >= 0 ? curIdx + 1 : 1;
-          const nextName = NS.getFakeFileName ? NS.getFakeFileName(nextIdx, langId) : 'next_module.ts';
+          const nextName = this._getFileNameForIndex(nextIdx, langId);
           const nextTitle = curIdx >= 0 && chapters[curIdx + 1] ? chapters[curIdx + 1].title : '下一章';
           tabs.push({ name: nextName, url: nextUrl, active: false, tooltip: nextTitle });
         }
 
         if (tabs.length < 3) {
-          const extraIdx = (curIdx >= 0 ? curIdx : 0) + 4;
-          const extraName = NS.getFakeFileName ? NS.getFakeFileName(extraIdx, langId) : 'schema.ts';
+          const extraIdx = (curIdx >= 0 ? curIdx : 0) + 2;
+          const extraName = this._getFileNameForIndex(extraIdx, langId);
           tabs.push({ name: extraName, url: '', active: false, tooltip: extraName });
         }
       }
@@ -1535,6 +1577,19 @@
       bc.appendChild(frag);
     }
 
+    _getFileNameForIndex(fileIdx, langId) {
+      if (this.domainProfile && Array.isArray(this.domainProfile.fileNames) && this.domainProfile.fileNames.length > 0) {
+        const list = this.domainProfile.fileNames;
+        const idx = Math.max(0, Number(fileIdx) || 0);
+        const orig = list[idx % list.length];
+        const cycle = Math.floor(idx / list.length);
+        if (cycle === 0) return orig;
+        const dot = orig.lastIndexOf('.');
+        return dot > 0 ? `${orig.slice(0, dot)}_v${cycle + 1}${orig.slice(dot)}` : `${orig}_v${cycle + 1}`;
+      }
+      return NS.getFakeFileName ? NS.getFakeFileName(fileIdx, langId) : `module_${fileIdx}.ts`;
+    }
+
     _renderSidebarTree() {
       const listEl = this.els.treeList;
       listEl.textContent = '';
@@ -1550,7 +1605,7 @@
       if (chapters.length > 0) {
         items = chapters.map((ch, idx) => {
           const fileIdx = ch.index !== undefined ? ch.index : idx;
-          const fname = NS.getFakeFileName ? NS.getFakeFileName(fileIdx, langId) : `module_${fileIdx}.ts`;
+          const fname = this._getFileNameForIndex(fileIdx, langId);
           const isActive = Boolean(
             (curUrl && ch.url === curUrl) ||
             (curId && ch.id && String(ch.id) === curId)
@@ -1888,6 +1943,77 @@
       const lang = this.settings.language || 'typescript';
       const list = FAKE_TERMINAL_TEMPLATES[lang] || FAKE_TERMINAL_TEMPLATES.typescript;
       list.forEach((item) => this.appendTerminalLog(item.text, item.level));
+    }
+
+    setDomainProfile(profile) {
+      this.domainProfile = profile && Array.isArray(profile.fileNames) && profile.fileNames.length > 0 ? profile : null;
+      const hasProfile = Boolean(this.domainProfile);
+      if (this.els.btnImportRepo) {
+        this.els.btnImportRepo.classList.toggle('is-domain-active', hasProfile);
+        this.els.btnImportRepo.title = hasProfile
+          ? `当前风格：${this.domainProfile.projectName}（已提取 ${this.domainProfile.extractedSymbolCount || 0} 个真实项目符号，点击切换项目）`
+          : '导入本地项目风格（提取真实文件名/类名/方法名，保持工整代码结构）';
+      }
+      if (this.els.popDomainVal) {
+        this.els.popDomainVal.textContent = hasProfile
+          ? `${this.domainProfile.projectName} (${this.domainProfile.fileNames.length} 文件)`
+          : '内置默认';
+      }
+      if (this.els.btnPopDomainClear) {
+        this.els.btnPopDomainClear.style.display = hasProfile ? '' : 'none';
+      }
+    }
+
+    openDomainRepoPicker() {
+      if (this.els.repoFolderInput) {
+        this.els.repoFolderInput.value = '';
+        this.els.repoFolderInput.click();
+      }
+    }
+
+    async _handleRepoFolderSelected() {
+      const files = this.els.repoFolderInput && this.els.repoFolderInput.files;
+      if (!files || files.length === 0) return;
+
+      const IGNORE_DIRS_RE = /(?:^|\/)(?:node_modules|\.git|\.svn|\.hg|dist|build|out|target|__pycache__|\.venv|venv|env|\.next|\.nuxt|\.output|vendor|\.idea|\.vscode|coverage|bin|obj|pods|gradle|\.gradle|release|debug)(?:\/|$)/i;
+      const CODE_EXT_RE = /\.(?:ts|tsx|js|jsx|mjs|cjs|py|pyw|java|kt|kts|go|rs|c|cpp|cc|cxx|h|hpp|cs|php|rb|swift|scala)$/i;
+      const IGNORE_FILE_RE = /(?:\.min\.js|\.bundle\.js|\.d\.ts|test\.|spec\.)/i;
+
+      const candidates = [];
+      let rootFolderName = '';
+      for (let i = 0; i < files.length; i += 1) {
+        const f = files[i];
+        const rel = String(f.webkitRelativePath || f.name || '').replace(/\\/g, '/');
+        if (!rootFolderName && rel.includes('/')) {
+          rootFolderName = rel.split('/')[0];
+        }
+        if (f.size < 60 || f.size > 256 * 1024) continue;
+        if (IGNORE_DIRS_RE.test(rel)) continue;
+        if (!CODE_EXT_RE.test(f.name) || IGNORE_FILE_RE.test(f.name)) continue;
+        candidates.push({ file: f, relPath: rel });
+      }
+
+      candidates.sort((a, b) => Math.abs(a.file.size - 6000) - Math.abs(b.file.size - 6000));
+      const picked = candidates.slice(0, 35);
+      const loaded = [];
+      for (let i = 0; i < picked.length; i += 1) {
+        try {
+          const content = await picked[i].file.text();
+          if (content.includes('\u0000')) continue;
+          loaded.push({ name: picked[i].file.name, relPath: picked[i].relPath, content });
+        } catch (_) {
+          // ignore
+        }
+      }
+
+      this.els.repoFolderInput.value = '';
+      if (loaded.length === 0) {
+        this.showToast('未找到常见源码文件（已自动忽略 node_modules / .git / 构建目录）');
+        return;
+      }
+      if (this.callbacks.onImportDomainRepo) {
+        this.callbacks.onImportDomainRepo(loaded, { projectName: rootFolderName });
+      }
     }
 
     setBookshelf(list) {

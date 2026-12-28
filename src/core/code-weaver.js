@@ -2721,15 +2721,259 @@
     }
   };
 
+  // 语义提取黑名单：语言关键字、标准库与常见保留词，严禁被当作业务词映射造成语法冲突
+  const RESERVED_IDENTIFIERS = new Set([
+    'abstract', 'any', 'as', 'async', 'await', 'boolean', 'break', 'byte', 'case', 'catch',
+    'char', 'class', 'const', 'continue', 'debugger', 'default', 'defer', 'def', 'del',
+    'delete', 'do', 'double', 'elif', 'else', 'enum', 'error', 'eval', 'except', 'export',
+    'extends', 'false', 'final', 'finally', 'float', 'for', 'from', 'func', 'function',
+    'get', 'global', 'go', 'goto', 'if', 'implements', 'import', 'in', 'instanceof', 'int',
+    'interface', 'is', 'lambda', 'let', 'long', 'make', 'map', 'match', 'module', 'native',
+    'new', 'nil', 'none', 'not', 'null', 'number', 'object', 'of', 'or', 'override', 'package',
+    'pass', 'private', 'protected', 'public', 'raise', 'range', 'readonly', 'return', 'select',
+    'self', 'set', 'short', 'static', 'str', 'string', 'struct', 'super', 'switch', 'symbol',
+    'synchronized', 'this', 'throw', 'throws', 'true', 'try', 'type', 'typeof', 'undefined',
+    'unknown', 'using', 'var', 'void', 'volatile', 'while', 'with', 'yield',
+    'Array', 'Boolean', 'Date', 'Error', 'Function', 'JSON', 'Map', 'Math', 'Number', 'Object',
+    'Promise', 'RegExp', 'Set', 'String', 'Symbol', 'WeakMap', 'WeakSet', 'Record', 'Partial',
+    'Required', 'Readonly', 'Pick', 'Omit', 'Buffer', 'URL', 'URLSearchParams', 'Console',
+    'List', 'Dict', 'Tuple', 'Optional', 'Union', 'Sequence', 'Mapping', 'Callable', 'Any',
+    'Exception', 'RuntimeException', 'IllegalStateException', 'IllegalArgumentException',
+    'Override', 'Deprecated', 'SuppressWarnings', 'BigDecimal', 'Instant', 'Duration',
+    'CompletableFuture', 'TimeUnit', 'Collections', 'Arrays', 'Objects', 'System', 'Thread',
+    'Integer', 'Long', 'Double', 'Float', 'Short', 'Byte', 'Character', 'Throwable',
+    'Context', 'Writer', 'Reader', 'Closer', 'Builder', 'Factory', 'Main', 'Test', 'Spec',
+    'console', 'window', 'document', 'location', 'navigator', 'history', 'chrome', 'process',
+    'require', 'exports', 'length', 'value', 'values', 'keys', 'entries', 'items', 'index',
+    'result', 'results', 'data', 'info', 'name', 'title', 'text', 'body', 'head', 'node',
+    'list', 'args', 'kwargs', 'opts', 'options', 'config', 'state', 'props', 'event', 'target',
+    'source', 'input', 'output', 'status', 'code', 'message', 'reason', 'count', 'total',
+    'size', 'width', 'height', 'start', 'end', 'prev', 'next', 'first', 'last', 'current',
+    'active', 'enabled', 'disabled', 'visible', 'hidden', 'valid', 'ready', 'done', 'ok',
+    'err', 'ctx', 'req', 'res', 'rep', 'ret', 'tmp', 'val', 'key', 'idx', 'num', 'pos', 'len',
+    'fmt', 'log', 'time', 'sync', 'atomic', 'context', 'errors', 'strings', 'bytes', 'json',
+    'http', 'math', 'sort', 'path', 'os', 'io', 'net', 'url', 're', 'sys', 'asyncio', 'hashlib',
+    'logging', 'typing', 'dataclasses', 'dataclass', 'field', 'annotations', 'performance',
+    '__init__', '__str__', '__repr__', '__main__', 'main', 'init', 'toString', 'valueOf',
+    'equals', 'hashCode', 'constructor', 'prototype', 'render', 'mount', 'unmount', 'destroy'
+  ]);
+
+  function toCamelCase(str) {
+    const clean = String(str || '')
+      .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+      .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+      .replace(/[^A-Za-z0-9_$-]/g, ' ')
+      .replace(/[-_]+/g, ' ')
+      .trim();
+    if (!clean) return '';
+    const parts = clean.split(/\s+/).filter(Boolean);
+    if (parts.length === 0) return '';
+    return parts
+      .map((p, idx) => {
+        const lower = p.toLowerCase();
+        if (idx === 0) return lower;
+        return lower.charAt(0).toUpperCase() + lower.slice(1);
+      })
+      .join('');
+  }
+
+  function toPascalCase(str) {
+    const camel = toCamelCase(str);
+    return camel ? camel.charAt(0).toUpperCase() + camel.slice(1) : '';
+  }
+
+  function toSnakeCase(str) {
+    return String(str || '')
+      .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+      .replace(/[^A-Za-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .toLowerCase();
+  }
+
+  function isValidBusinessIdent(name, style) {
+    if (!name || typeof name !== 'string') return false;
+    if (name.length < 4 || name.length > 26) return false;
+    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(name)) return false;
+    if (RESERVED_IDENTIFIERS.has(name) || RESERVED_IDENTIFIERS.has(name.toLowerCase())) return false;
+    if (/^(?:test|mock|stub|dummy|temp|foo|bar|baz)/i.test(name)) return false;
+    if (style === 'pascal') {
+      return /^[A-Z][A-Za-z0-9]{3,25}$/.test(name) && !/^[A-Z0-9_]+$/.test(name);
+    }
+    return true;
+  }
+
+  function applyReplacementsToLine(rawLine, replacements) {
+    if (!rawLine || !replacements || replacements.length === 0) return rawLine;
+    let out = rawLine;
+    for (let i = 0; i < replacements.length; i += 1) {
+      const [pattern, replacement] = replacements[i];
+      out = out.replace(pattern, replacement);
+    }
+    return out;
+  }
+
+  function buildDomainReplacements(language, profile, chapterIndex, currentFileName) {
+    if (!profile || typeof profile !== 'object') return [];
+
+    const usedLower = new Set();
+    if (currentFileName) {
+      const base = String(currentFileName).replace(/\.[^.]+$/, '');
+      if (base) usedLower.add(base.toLowerCase());
+    }
+
+    const pickUnique = (pool, used, transform, fallbackList) => {
+      const merged = (Array.isArray(pool) ? pool : []).concat(fallbackList || []);
+      for (let i = 0; i < merged.length; i += 1) {
+        const raw = merged[(i + chapterIndex) % merged.length];
+        const val = transform ? transform(raw) : raw;
+        const low = val ? val.toLowerCase() : '';
+        if (val && val.length >= 4 && val.length <= 26 && !used.has(low) && !RESERVED_IDENTIFIERS.has(val) && !RESERVED_IDENTIFIERS.has(low)) {
+          used.add(low);
+          return val;
+        }
+      }
+      return null;
+    };
+
+    const used = usedLower;
+    const reps = [];
+    const addWordRep = (from, to) => {
+      if (!from || !to || from === to) return;
+      reps.push([new RegExp(`\\b${from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'g'), to]);
+    };
+    const addLiteralRep = (from, to) => {
+      if (!from || !to || from === to) return;
+      reps.push([new RegExp(from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), to]);
+    };
+
+    const metricsPrefix = (profile.metricsPrefix || toSnakeCase(profile.projectName) || 'core_service').slice(0, 18);
+    const pascalPool = profile.types || [];
+    const camelPool = (profile.funcs || []).concat(profile.vars || []);
+    const snakePool = (profile.funcs || []).concat(profile.vars || []).map(toSnakeCase);
+
+    if (language === 'typescript') {
+      const tPayload = pickUnique(pascalPool, used, toPascalCase, ['DomainPayload', 'TaskPayload']);
+      const tReceipt = pickUnique(pascalPool, used, toPascalCase, ['DomainReceipt', 'SyncReceipt']);
+      const tContext = pickUnique(pascalPool, used, toPascalCase, ['RuntimeContext', 'ServiceContext']);
+      const tOptions = pickUnique(pascalPool, used, toPascalCase, ['StageOptions', 'RunOptions']);
+
+      const vCache = pickUnique(camelPool, used, toCamelCase, ['stateCache', 'localStore']);
+      const vLru = pickUnique(camelPool, used, toCamelCase, ['entryIndex', 'hotStore']);
+      const vLock = pickUnique(camelPool, used, toCamelCase, ['leaseGuard', 'syncLock']);
+      const vQuota = pickUnique(camelPool, used, toCamelCase, ['ratePolicy', 'limitGuard']);
+      const vBreaker = pickUnique(camelPool, used, toCamelCase, ['healthGuard', 'routeBreaker']);
+      const vOutbox = pickUnique(camelPool, used, toCamelCase, ['eventStore', 'recordRepo']);
+      const vRouter = pickUnique(camelPool, used, toCamelCase, ['routeEngine', 'edgeRouter']);
+      const vPool = pickUnique(camelPool, used, toCamelCase, ['taskRunner', 'execPool']);
+
+      const modSlug = toCamelCase(profile.projectName || 'core') || 'core';
+      const seg0 = toCamelCase(profile.folderSegments && profile.folderSegments[0]) || 'store';
+      const seg1 = toCamelCase(profile.folderSegments && profile.folderSegments[1]) || 'guards';
+      addLiteralRep('../types/dispatch', `../types/${modSlug}`);
+      addLiteralRep('../infra/cache', `../core/${seg0}`);
+      addLiteralRep('../infra/guards', `../core/${seg1}`);
+      addLiteralRep('"dispatch.', `"${metricsPrefix}.`);
+      addLiteralRep('`dispatch:', `\`${metricsPrefix}:`);
+      addLiteralRep('"pipeline.', `"${metricsPrefix}.`);
+      addLiteralRep('"orders.', `"${metricsPrefix}.`);
+
+      addWordRep('DispatchPayload', tPayload);
+      addWordRep('DispatchReceipt', tReceipt);
+      addWordRep('ExecutionContext', tContext);
+      addWordRep('StageExecutionOptions', tOptions);
+      addWordRep('redisCache', vCache);
+      addWordRep('hotKeyLru', vLru);
+      addWordRep('lockManager', vLock);
+      addWordRep('quotaGuard', vQuota);
+      addWordRep('circuitBreaker', vBreaker);
+      addWordRep('outboxRepo', vOutbox);
+      addWordRep('fallbackRouter', vRouter);
+      addWordRep('workerPool', vPool);
+      return reps;
+    }
+
+    if (language === 'python') {
+      const pyPkg = profile.pythonPackage || toSnakeCase(profile.projectName) || 'core_app';
+      const tCtx = pickUnique(pascalPool, used, toPascalCase, ['ServiceContext', 'WorkerContext']);
+      const vCache = pickUnique(snakePool, used, toSnakeCase, ['state_cache', 'result_cache']);
+      const vCoord = pickUnique(snakePool, used, toSnakeCase, ['task_coordinator', 'sync_manager']);
+      const fnPrefix = pickUnique(snakePool, used, toSnakeCase, ['run_pipeline', 'execute_job']);
+
+      addLiteralRep('from app.core.telemetry', `from ${pyPkg}.telemetry`);
+      addLiteralRep('from app.infra.cache', `from ${pyPkg}.cache`);
+      addLiteralRep('"worker.', `"${metricsPrefix}.`);
+      addLiteralRep('"prod-core"', `"${metricsPrefix}"`);
+      addWordRep('PipelineContext', tCtx);
+      addWordRep('feature_cache', vCache);
+      addWordRep('coordinator', vCoord);
+      if (fnPrefix) {
+        reps.push([/\bprocess_batch_(\d+)\b/g, `${fnPrefix}_$1`]);
+      }
+      return reps;
+    }
+
+    if (language === 'java') {
+      const javaPkg = profile.javaPackage || `com.${toCamelCase(profile.projectName || 'app').toLowerCase()}.core`;
+      const tRepo = pickUnique(pascalPool, used, toPascalCase, ['DomainRepository', 'EntityStore']);
+      const tAudit = pickUnique(pascalPool, used, toPascalCase, ['EventAuditStore', 'TraceRepository']);
+      const tReceipt = pickUnique(pascalPool, used, toPascalCase, ['ExecutionReceipt', 'TaskResult']);
+      const tRequest = pickUnique(pascalPool, used, toPascalCase, ['ServiceRequest', 'CommandPayload']);
+      const tCtx = pickUnique(pascalPool, used, toPascalCase, ['ServiceContext', 'RequestContext']);
+      const fnVerb = pickUnique(camelPool, used, toCamelCase, ['processBatch', 'executeStage']);
+
+      addLiteralRep('package com.nebula.core.settlement;', `package ${javaPkg};`);
+      addLiteralRep('com.nebula.core.audit.', `${javaPkg}.audit.`);
+      addLiteralRep('com.nebula.core.guard.', `${javaPkg}.guard.`);
+      addLiteralRep('com.nebula.core.ledger.', `${javaPkg}.repo.`);
+      addLiteralRep('"settlement.', `"${metricsPrefix}.`);
+
+      addWordRep('LedgerRepository', tRepo);
+      addWordRep('AuditTrailRepository', tAudit);
+      addWordRep('SettlementReceipt', tReceipt);
+      addWordRep('SettlementRequest', tRequest);
+      addWordRep('ExecutionContext', tCtx);
+      if (fnVerb) {
+        reps.push([/\breconcileBatch(\d+)\b/g, `${fnVerb}$1`]);
+      }
+      return reps;
+    }
+
+    if (language === 'go') {
+      const goMod = profile.goModule || toSnakeCase(profile.projectName).replace(/_/g, '-') || 'service';
+      const tRouter = pickUnique(pascalPool, used, toPascalCase, ['ServiceRouter', 'CoreHandler']);
+      const tResp = pickUnique(pascalPool, used, toPascalCase, ['HandlerResponse', 'TaskResponse']);
+      const tReq = pickUnique(pascalPool, used, toPascalCase, ['HandlerRequest', 'TaskRequest']);
+      const fnVerb = pickUnique(pascalPool, used, toPascalCase, ['ProcessStage', 'ExecuteSegment']);
+
+      addLiteralRep('"kestrel/internal/proxy/', `"${goMod}/internal/`);
+      addLiteralRep('"mesh.', `"${metricsPrefix}.`);
+      addWordRep('MeshRouter', tRouter);
+      addWordRep('SegmentResponse', tResp);
+      addWordRep('SegmentRequest', tReq);
+      if (fnVerb) {
+        reps.push([/\bHandleSegment(\d+)\b/g, `${fnVerb}$1`]);
+      }
+      return reps;
+    }
+
+    return reps;
+  }
+
   // ==================== 对外核心 API ====================
 
   const CodeWeaver = {
     /**
      * 将小说章节编织为高仿真生产级代码视图模型
+     * 支持可选 domainProfile（从本地项目提取的纯净语义画像），保持 100% 内置库级别闭合工整结构
      */
-    weaveChapter(chapterData, settings) {
+    weaveChapter(chapterData, settings, domainProfile) {
       const merged = typeof NS.mergeSettings === 'function' ? NS.mergeSettings(settings) : Object.assign({}, settings);
-      const langMeta = getLanguageMeta(merged.language);
+      const activeProfile =
+        domainProfile && Array.isArray(domainProfile.fileNames) && domainProfile.fileNames.length > 0
+          ? domainProfile
+          : null;
+      const effectiveLangId = activeProfile && activeProfile.language ? activeProfile.language : merged.language;
+      const langMeta = getLanguageMeta(effectiveLangId);
       const language = langMeta.id;
       const weaveMode = merged.weaveMode === 'stealth' ? 'stealth' : 'comfort';
       const densityProfile = getDensityProfile(merged.codeDensity);
@@ -2738,13 +2982,40 @@
       const paragraphs = Array.isArray(safeChapter.paragraphs) ? safeChapter.paragraphs : [];
       const chapterIndex = deriveChapterIndex(safeChapter);
       const stageTag = pad2(chapterIndex + 1);
-      const fileName =
+
+      let fileName =
         typeof NS.getFakeFileName === 'function'
           ? NS.getFakeFileName(chapterIndex, language)
           : `pipelineStage${stageTag}${langMeta.ext || '.ts'}`;
+      let folderPath = langMeta.folderPrefix;
+      let projectName = langMeta.projectName;
+
+      if (activeProfile) {
+        const idx = chapterIndex % activeProfile.fileNames.length;
+        const cycle = Math.floor(chapterIndex / activeProfile.fileNames.length);
+        const origName = activeProfile.fileNames[idx];
+        if (cycle === 0) {
+          fileName = origName;
+        } else {
+          const dot = origName.lastIndexOf('.');
+          fileName =
+            dot > 0
+              ? `${origName.slice(0, dot)}_v${cycle + 1}${origName.slice(dot)}`
+              : `${origName}_v${cycle + 1}`;
+        }
+        if (Array.isArray(activeProfile.folderPaths) && activeProfile.folderPaths.length > 0) {
+          folderPath = activeProfile.folderPaths[idx % activeProfile.folderPaths.length];
+        }
+        if (activeProfile.projectName) {
+          projectName = activeProfile.projectName;
+        }
+      }
 
       const seedStr = `${safeChapter.bookId || ''}:${safeChapter.chapterId || chapterIndex}:${language}`;
       const rng = createRng(hashString(seedStr));
+      const domainReps = activeProfile ? buildDomainReplacements(language, activeProfile, chapterIndex, fileName) : [];
+      const mapLine = (line) => (domainReps.length ? applyReplacementsToLine(line, domainReps) : line);
+      const mapBlock = (arr) => (domainReps.length ? arr.map(mapLine) : arr);
 
       const scaffold = buildChapterScaffold(
         language,
@@ -2768,15 +3039,16 @@
       const builder = createDocumentBuilder(language);
 
       // 1. 文件头导入区
-      builder.addCodeBlock(scaffold.imports, 'imports', 'imports ...', 'header');
+      builder.addCodeBlock(mapBlock(scaffold.imports), 'imports', 'imports ...', 'header');
       builder.addBlank(0);
 
       // 2. 类型/类/接口定义（Java 类体延续到文件末尾闭合，在收尾处注册完整折叠区间）
       const typeDefStartLine = builder.currentLineNumber() + 1;
+      const mappedTypeDef = mapBlock(scaffold.typeDef);
       if (language === 'java') {
-        builder.addCodeBlock(scaffold.typeDef, null, null, 'code');
+        builder.addCodeBlock(mappedTypeDef, null, null, 'code');
       } else {
-        builder.addCodeBlock(scaffold.typeDef, 'type_def', 'type / class definition', 'code');
+        builder.addCodeBlock(mappedTypeDef, 'type_def', 'type / class definition', 'code');
       }
       builder.addBlank(0);
 
@@ -2786,11 +3058,12 @@
       }
 
       // 4. 主入口方法签名 + 初始化语句
-      const mainFnStartLine = builder.addCodeLine(scaffold.fnSignature, 'code');
+      const mappedFnSig = mapLine(scaffold.fnSignature);
+      const mainFnStartLine = builder.addCodeLine(mappedFnSig, 'code');
       if (language === 'python') {
         emitHeaderDoc(builder, language, scaffold.headerDocLines);
       }
-      builder.addCodeBlock(scaffold.fnPreamble, null, null, 'code');
+      builder.addCodeBlock(mapBlock(scaffold.fnPreamble), null, null, 'code');
       builder.addBlank(1);
 
       // 5. 按「段落数 + 累计正文字数」双阈值规划分组，避免短对话被假代码频繁打断
@@ -2824,22 +3097,22 @@
         // 在下一组段落前（或最后一段后收尾前）插入一套逼真的业务代码片段
         const snippet = pool[poolOrder[poolCursor % poolOrder.length]];
         poolCursor += 1;
-        const snippetLines = snippet[densityProfile.variant] || snippet.standard;
+        const snippetLines = mapBlock(snippet[densityProfile.variant] || snippet.standard);
         builder.addCodeBlock(snippetLines, 'code_block', snippet.summary, 'code');
         builder.addBlank(1);
       }
 
       // 6. 方法收尾与返回语句
-      builder.addCodeBlock(scaffold.fnOutro, null, null, 'code');
+      builder.addCodeBlock(mapBlock(scaffold.fnOutro), null, null, 'code');
       const mainFnEndLine =
         language === 'java' ? builder.currentLineNumber() - 1 : builder.currentLineNumber();
-      builder.registerFoldRange(mainFnStartLine, mainFnEndLine, 'main_fn', scaffold.fnSignature.trim());
+      builder.registerFoldRange(mainFnStartLine, mainFnEndLine, 'main_fn', mappedFnSig.trim());
       if (language === 'java') {
         builder.registerFoldRange(
           typeDefStartLine,
           builder.currentLineNumber(),
           'class_def',
-          scaffold.typeDef[0].trim()
+          mappedTypeDef[0].trim()
         );
       }
 
@@ -2859,11 +3132,12 @@
 
       return {
         fileName,
-        folderPath: langMeta.folderPrefix,
-        projectName: langMeta.projectName,
+        folderPath,
+        projectName,
         language,
         chapterTitle: safeChapter.chapterTitle || `Stage ${stageTag}`,
-        bookTitle: safeChapter.bookTitle || langMeta.projectName,
+        bookTitle: safeChapter.bookTitle || projectName,
+        isCustomDomain: Boolean(activeProfile),
         lines: builder.lines,
         foldGroups: builder.foldGroups,
         stats: {
@@ -2876,15 +3150,23 @@
 
     /**
      * 生成 95~120 行纯英文零小说内容的生产级核心后端服务代码（供老板键秒切）
+     * 若启用了项目语义画像，同样以 100% 闭合工整骨架呈现，并融入用户真实项目符号。
      */
-    generateBossCode(languageId) {
-      const langMeta = getLanguageMeta(languageId);
+    generateBossCode(languageId, domainProfile) {
+      const activeProfile =
+        domainProfile && Array.isArray(domainProfile.fileNames) && domainProfile.fileNames.length > 0
+          ? domainProfile
+          : null;
+      const effectiveLang = activeProfile && activeProfile.language ? activeProfile.language : languageId;
+      const langMeta = getLanguageMeta(effectiveLang);
       const language = langMeta.id;
       const tpl = BOSS_CODE_TEMPLATES[language] || BOSS_CODE_TEMPLATES.typescript;
+      const fileName = activeProfile ? activeProfile.fileNames[0] : tpl.fileName;
+      const domainReps = activeProfile ? buildDomainReplacements(language, activeProfile, 0, fileName) : [];
       const builder = createDocumentBuilder(language);
 
       for (let i = 0; i < tpl.lines.length; i += 1) {
-        const rawLine = tpl.lines[i];
+        const rawLine = domainReps.length ? applyReplacementsToLine(tpl.lines[i], domainReps) : tpl.lines[i];
         const kind = i < 16 && (rawLine.startsWith('import') || rawLine.startsWith('from ') || rawLine.startsWith('package '))
           ? 'header'
           : rawLine.trim() === ''
@@ -2900,13 +3182,19 @@
         }
       }
 
+      const folderPath =
+        activeProfile && Array.isArray(activeProfile.folderPaths) && activeProfile.folderPaths.length > 0
+          ? activeProfile.folderPaths[0]
+          : langMeta.folderPrefix;
+      const projectName = (activeProfile && activeProfile.projectName) || langMeta.projectName;
+
       return {
-        fileName: tpl.fileName,
-        folderPath: langMeta.folderPrefix,
-        projectName: langMeta.projectName,
+        fileName,
+        folderPath,
+        projectName,
         language,
-        chapterTitle: tpl.fileName,
-        bookTitle: langMeta.projectName,
+        chapterTitle: fileName,
+        bookTitle: projectName,
         lines: builder.lines,
         foldGroups: builder.foldGroups,
         stats: {
@@ -2914,6 +3202,176 @@
           novelLines: 0,
           wordCount: 0
         }
+      };
+    },
+
+    /**
+     * 语义画像提取器：从本地项目代码仓中提取纯净的工程名、目录、文件名、包名、类型名、函数名与变量名，
+     * 绝不直接粘贴任何残缺源码行，从而保证生成的代码 100% 达到内置库级别的语法完整与视觉工整。
+     */
+    extractDomainProfile(rawFiles, options) {
+      if (!Array.isArray(rawFiles) || rawFiles.length === 0) return null;
+      const opts = options || {};
+
+      const inferLang = (fileName) => {
+        const lower = String(fileName || '').toLowerCase();
+        if (/\.(py|pyw)$/i.test(lower)) return 'python';
+        if (/\.(java|kt|kts|cs|cpp|cc|cxx|c|h|hpp|rs|swift|php|scala)$/i.test(lower)) return 'java';
+        if (/\.go$/i.test(lower)) return 'go';
+        return 'typescript';
+      };
+
+      const langCounts = {};
+      const normalizedItems = [];
+      let projectName = String(opts.projectName || '').trim().replace(/[^A-Za-z0-9._-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 36);
+
+      for (let i = 0; i < rawFiles.length && normalizedItems.length < 40; i += 1) {
+        const item = rawFiles[i];
+        if (!item || typeof item.content !== 'string') continue;
+        const rel = String(item.relPath || item.name || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        const parts = rel.split('/').filter(Boolean);
+        if (!projectName && parts.length >= 2) {
+          projectName = parts[0].replace(/[^A-Za-z0-9._-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 36);
+        }
+        const name = String(item.name || (parts.length ? parts[parts.length - 1] : '')).trim();
+        if (!name || !/^[A-Za-z0-9._-]+$/.test(name)) continue;
+
+        const lang = inferLang(name);
+        langCounts[lang] = (langCounts[lang] || 0) + 1;
+        const folderPath = parts.length >= 3 ? parts.slice(1, -1).join('/') : '';
+        normalizedItems.push({ name, folderPath, lang, content: item.content.slice(0, 40000) });
+      }
+
+      if (normalizedItems.length === 0) return null;
+
+      let dominantLang = 'typescript';
+      let bestCount = 0;
+      Object.keys(langCounts).forEach((k) => {
+        if (langCounts[k] > bestCount) {
+          bestCount = langCounts[k];
+          dominantLang = k;
+        }
+      });
+
+      const primaryItems = normalizedItems.filter((it) => it.lang === dominantLang);
+      const sourceItems = primaryItems.length > 0 ? primaryItems : normalizedItems;
+
+      const fileNames = [];
+      const fileNameSet = new Set();
+      const folderPaths = [];
+      const folderPathSet = new Set();
+      const folderSegments = [];
+      const folderSegSet = new Set();
+
+      const typeFreq = new Map();
+      const funcFreq = new Map();
+      const varFreq = new Map();
+      let javaPackage = '';
+      let goModule = '';
+      let pythonPackage = '';
+
+      const bump = (map, val) => {
+        const low = val.toLowerCase();
+        if (!map.has(low)) {
+          map.set(low, { name: val, count: 1 });
+        } else {
+          const rec = map.get(low);
+          rec.count += 1;
+          // 优先保留带标准大小写驼峰的原名
+          if (/[A-Z]/.test(val) && !/[A-Z]/.test(rec.name)) {
+            rec.name = val;
+          }
+        }
+      };
+
+      for (let i = 0; i < sourceItems.length; i += 1) {
+        const { name, folderPath, content } = sourceItems[i];
+        if (!fileNameSet.has(name) && fileNames.length < 24) {
+          fileNameSet.add(name);
+          fileNames.push(name);
+        }
+        if (folderPath && /^[A-Za-z0-9/_.-]+$/.test(folderPath) && !folderPathSet.has(folderPath)) {
+          folderPathSet.add(folderPath);
+          folderPaths.push(folderPath);
+          folderPath.split('/').forEach((seg) => {
+            if (/^[A-Za-z][A-Za-z0-9_-]{2,20}$/.test(seg) && !folderSegSet.has(seg)) {
+              folderSegSet.add(seg);
+              folderSegments.push(seg);
+            }
+          });
+        }
+
+        const stripped = content
+          .replace(/\/\*[\s\S]*?\*\//g, ' ')
+          .replace(/\/\/[^\n]*/g, ' ')
+          .replace(/#[^\n]*/g, ' ')
+          .replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g, ' ');
+
+        if (!javaPackage) {
+          const pm = content.match(/^\s*package\s+([a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){1,4})\s*;/m);
+          if (pm) javaPackage = pm[1];
+        }
+        if (!pythonPackage && folderPath) {
+          const pSegs = folderPath.split('/').filter((s) => /^[a-z_][a-z0-9_]*$/i.test(s));
+          if (pSegs.length > 0) pythonPackage = pSegs.slice(0, 2).join('.').toLowerCase();
+        }
+        if (!goModule) {
+          const gm = content.match(/"([a-z0-9._-]+\/[a-z0-9._/-]+?)\/internal\//i);
+          if (gm) goModule = gm[1];
+        }
+
+        const typeRe = /\b(?:class|interface|type|struct|enum|record)\s+([A-Z][A-Za-z0-9]{3,25})\b/g;
+        let m;
+        while ((m = typeRe.exec(stripped)) !== null) {
+          if (isValidBusinessIdent(m[1], 'pascal')) bump(typeFreq, m[1]);
+        }
+
+        const funcRe = /\b(?:function|def|func)\s+(?:\([^)]*\)\s*)?([A-Za-z][A-Za-z0-9_]{3,25})\s*\(|\b(?:async|public|private|protected)\s+(?:static\s+)?(?:[A-Za-z0-9_<>,\s]+\s+)?([a-z][A-Za-z0-9_]{3,25})\s*\(/g;
+        while ((m = funcRe.exec(stripped)) !== null) {
+          const fn = m[1] || m[2];
+          if (isValidBusinessIdent(fn)) bump(funcFreq, fn);
+        }
+
+        const varRe = /\b(?:const|let|var|val|final\s+[A-Z][A-Za-z0-9<>]*)\s+([a-z][A-Za-z0-9_]{3,25})\b|self\.([a-z][a-z0-9_]{3,25})\s*=/g;
+        while ((m = varRe.exec(stripped)) !== null) {
+          const vn = m[1] || m[2];
+          if (isValidBusinessIdent(vn)) bump(varFreq, vn);
+        }
+
+        const base = name.replace(/\.[^.]+$/, '');
+        const pFromFile = toPascalCase(base);
+        if (isValidBusinessIdent(pFromFile, 'pascal')) bump(typeFreq, pFromFile);
+      }
+
+      const topKeys = (map, limit) =>
+        Array.from(map.values())
+          .sort((a, b) => b.count - a.count)
+          .map((e) => e.name)
+          .slice(0, limit);
+
+      const finalProject = projectName || 'workspace-core';
+      const types = topKeys(typeFreq, 24);
+      const funcs = topKeys(funcFreq, 24);
+      const vars = topKeys(varFreq, 24);
+
+      if (fileNames.length === 0) return null;
+
+      return {
+        projectName: finalProject,
+        language: dominantLang,
+        metricsPrefix: toSnakeCase(finalProject).slice(0, 18) || 'service',
+        fileNames,
+        folderPaths,
+        folderSegments,
+        javaPackage,
+        goModule,
+        pythonPackage,
+        types,
+        funcs,
+        vars,
+        sourceFileCount: sourceItems.length,
+        extractedSymbolCount: types.length + funcs.length + vars.length,
+        updatedAt: Date.now()
       };
     }
   };
