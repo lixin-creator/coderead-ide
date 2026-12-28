@@ -1493,9 +1493,13 @@
       const list = this.els.tabsList;
       list.textContent = '';
 
-      const langId = this.settings.language;
+      const langId = (doc && doc.language) || this.settings.language;
       const badge = getBadgeInfo(langId);
       const currentFileName = (doc && doc.fileName) || (NS.getFakeFileName ? NS.getFakeFileName(0, langId) : 'module.ts');
+      if (this.els.statusLang) {
+        const lm = getLangMeta(langId);
+        this.els.statusLang.textContent = lm.statusLabel || lm.name;
+      }
 
       const tabs = [];
       if (isBoss) {
@@ -1598,7 +1602,8 @@
       const listEl = this.els.treeList;
       listEl.textContent = '';
 
-      const langId = this.settings.language;
+      const activeDoc = this.bossMode ? this.bossDoc : this.wovenDoc;
+      const langId = (activeDoc && activeDoc.language) || this.settings.language;
       const badge = getBadgeInfo(langId);
       const chapters = (this.catalog && Array.isArray(this.catalog.chapters)) ? this.catalog.chapters : [];
       const curUrl = this.chapterData ? this.chapterData.url : '';
