@@ -22,6 +22,7 @@
 
   let settings = NS.mergeSettings ? NS.mergeSettings() : Object.assign({}, NS.DEFAULT_SETTINGS);
   let progressMap = {};
+  let bookshelf = [];
   let activeAdapter = null;
   let isMounted = false;
   let ideVisible = false;
@@ -451,6 +452,7 @@
 
       updateTabDisguise();
       scheduleSaveProgress(0);
+      recordToBookshelf(currentChapter);
 
       if (typeof activeAdapter.prefetchChapter === 'function' && currentChapter.nextUrl) {
         activeAdapter.prefetchChapter(currentChapter.nextUrl);
@@ -555,11 +557,15 @@
         onSettingsChange: (patch) => updateSettingsAndPersist(patch),
         onToggleBoss: () => toggleBossMode(),
         onDisableIde: () => updateSettingsAndPersist({ enabled: false }),
+        onSearchBooks: (query) => searchBooksViaBackground(query),
+        onOpenBook: (item) => openBookFromQuickOpen(item),
+        onRemoveShelfItem: (item) => removeBookshelfItem(item),
         onScrollProgress: (_pct, scrollTop, maxScroll) => {
           const ratio = maxScroll > 0 ? scrollTop / maxScroll : 0;
           scheduleSaveProgress(ratio);
         }
       });
+      renderer.setBookshelf(bookshelf);
 
       if (!popstateBound) {
         popstateBound = true;
@@ -659,8 +665,10 @@
     }
 
     renderer.applySettings(settings);
+    renderer.setBookshelf(bookshelf);
     currentWovenDoc = weaveCurrentChapter(currentChapter);
     renderer.renderChapter(currentChapter, currentWovenDoc, currentCatalog);
+    recordToBookshelf(currentChapter);
 
     const savedBookProg = currentChapter.bookId ? progressMap[currentChapter.bookId] : null;
     if (
@@ -869,11 +877,25 @@
             return;
           }
           lastEscTime = now;
+          if (renderer && renderer.quickOpenOpen) {
+            renderer.toggleQuickOpen(false);
+            return;
+          }
           if (renderer && renderer.settingsOpen) {
             renderer.toggleSettingsPopover(false);
           }
           return;
         }
+      }
+
+      // 2.5 Ctrl/Cmd + P -> 打开/关闭 VS Code Quick Open 搜书与最近阅读书架
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.code === 'KeyP' || keyLower === 'p')) {
+        if (!bossMode && renderer) {
+          e.preventDefault();
+          e.stopPropagation();
+          renderer.toggleQuickOpen();
+        }
+        return;
       }
 
       // 输入焦点位于输入框时，放行其他快捷键
@@ -972,6 +994,16 @@
           return true;
         }
 
+        if (msg.type === 'OPEN_SEARCH') {
+          if (isIdeCurrentlyActive() && renderer && !bossMode) {
+            renderer.toggleQuickOpen(true);
+            sendResponse({ ok: true });
+          } else {
+            sendResponse({ ok: false });
+          }
+          return false;
+        }
+
         if (msg.type === 'NAV_CHAPTER' || msg.type === 'NAVIGATE_CHAPTER') {
           const dir = msg.direction === 'prev' ? 'prev' : 'next';
           if (!isIdeCurrentlyActive()) {
@@ -1001,15 +1033,112 @@
     }
   }
 
+  function sendRuntimeMessage(payload) {
+    return new Promise((resolve) => {
+      if (!hasChromeRuntime() || typeof chrome.runtime.sendMessage !== 'function') {
+        resolve({ ok: false, error: 'Runtime unavailable' });
+        return;
+      }
+      try {
+        chrome.runtime.sendMessage(payload, (res) => {
+          if (chrome.runtime && chrome.runtime.lastError) {
+            resolve({ ok: false, error: chrome.runtime.lastError.message || '通信失败' });
+            return;
+          }
+          resolve(res || { ok: false });
+        });
+      } catch (err) {
+        resolve({ ok: false, error: (err && err.message) || '通信异常' });
+      }
+    });
+  }
+
+  async function searchBooksViaBackground(query) {
+    return sendRuntimeMessage({ type: 'SEARCH_BOOKS', query });
+  }
+
+  function recordToBookshelf(chapter) {
+    if (!chapter || !chapter.url) return;
+    const shelfKey = NS.SHELF_KEY || 'coderead_ide_bookshelf_v1';
+    const host = normalizeDomain(location.hostname);
+    const idKey = `${host}:${chapter.bookId || chapter.bookTitle || chapter.url}`;
+    const entry = {
+      idKey,
+      bookId: chapter.bookId || '',
+      bookTitle: chapter.bookTitle || chapter.chapterTitle || '未命名书籍',
+      author: chapter.author || '',
+      chapterTitle: chapter.chapterTitle || '',
+      chapterUrl: chapter.url,
+      hostname: host,
+      updatedAt: Date.now()
+    };
+    bookshelf = [entry].concat(bookshelf.filter((b) => b && b.idKey !== idKey)).slice(0, 20);
+    if (renderer) renderer.setBookshelf(bookshelf);
+    storageSet({ [shelfKey]: bookshelf });
+  }
+
+  function removeBookshelfItem(item) {
+    if (!item || !item.idKey) return;
+    const shelfKey = NS.SHELF_KEY || 'coderead_ide_bookshelf_v1';
+    bookshelf = bookshelf.filter((b) => b && b.idKey !== item.idKey);
+    if (renderer) renderer.setBookshelf(bookshelf);
+    storageSet({ [shelfKey]: bookshelf });
+  }
+
+  async function openBookFromQuickOpen(item) {
+    if (!item) return;
+    let targetUrl = item.chapterUrl || item.bookUrl || '';
+    if (!targetUrl) return;
+
+    if (renderer) renderer.setLoading(true);
+    try {
+      // 若为搜索到的书籍主页，先通过后台解析第一章阅读链接直达正文
+      if (!item.chapterUrl && item.bookUrl && !/\.html(?:[?#].*)?$/i.test(item.bookUrl)) {
+        const res = await sendRuntimeMessage({ type: 'RESOLVE_FIRST_CHAPTER', bookUrl: item.bookUrl });
+        if (res && res.ok && res.chapterUrl) {
+          targetUrl = res.chapterUrl;
+        }
+      }
+
+      // 如果与当前页同源且同属努努书坊，直接无刷新切书并重载全书目录；否则正常跳转
+      let sameOriginNunu = false;
+      try {
+        const parsedTarget = new URL(targetUrl, location.href);
+        sameOriginNunu =
+          parsedTarget.origin === location.origin &&
+          activeAdapter &&
+          activeAdapter.name === 'nunubook' &&
+          /\.html$/i.test(parsedTarget.pathname);
+      } catch (_) {
+        sameOriginNunu = false;
+      }
+
+      if (sameOriginNunu) {
+        currentCatalog = null;
+        const ok = await navigateToChapter(targetUrl, { pushHistory: true });
+        if (ok) {
+          loadCatalog(false);
+          return;
+        }
+      }
+
+      window.location.href = targetUrl;
+    } finally {
+      if (renderer) renderer.setLoading(false);
+    }
+  }
+
   function ensureStorageLoaded() {
     if (!storageReadyPromise) {
-      storageReadyPromise = storageGet([NS.STORAGE_KEY, NS.PROGRESS_KEY]).then((stored) => {
+      const shelfKey = NS.SHELF_KEY || 'coderead_ide_bookshelf_v1';
+      storageReadyPromise = storageGet([NS.STORAGE_KEY, NS.PROGRESS_KEY, shelfKey]).then((stored) => {
         settings = NS.mergeSettings
           ? NS.mergeSettings(stored[NS.STORAGE_KEY])
           : Object.assign({}, NS.DEFAULT_SETTINGS, stored[NS.STORAGE_KEY] || {});
         progressMap = stored[NS.PROGRESS_KEY] && typeof stored[NS.PROGRESS_KEY] === 'object'
           ? stored[NS.PROGRESS_KEY]
           : {};
+        bookshelf = Array.isArray(stored[shelfKey]) ? stored[shelfKey] : [];
       });
     }
     return storageReadyPromise;

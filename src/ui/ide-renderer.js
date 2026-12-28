@@ -169,6 +169,12 @@
 
       this.bossMode = false;
       this.settingsOpen = false;
+      this.quickOpenOpen = false;
+      this.bookshelf = [];
+      this._qoItems = [];
+      this._qoSelectedIndex = 0;
+      this._qoSearching = false;
+      this._qoMode = 'recent'; // 'recent' | 'search'
       this.filterText = '';
       this.foldedGroups = new Set();
       this.currentLineNum = 1;
@@ -223,12 +229,14 @@
       const tbCenter = createEl('div', 'ide-titlebar-center');
       const cmdBox = createEl('button', 'ide-command-box');
       cmdBox.type = 'button';
-      cmdBox.title = 'Search workspace files';
+      cmdBox.title = '搜书 / 切换最近阅读书籍 (Ctrl+P)';
       const cmdIcon = createEl('span', 'ide-command-icon');
       cmdIcon.innerHTML = ICONS.search;
       const cmdText = createEl('span', 'ide-command-text', 'atlas-order-service');
+      const cmdKbd = createEl('span', 'ide-command-kbd', 'Ctrl+P');
       cmdBox.appendChild(cmdIcon);
       cmdBox.appendChild(cmdText);
+      cmdBox.appendChild(cmdKbd);
       tbCenter.appendChild(cmdBox);
       this.els.commandBox = cmdBox;
       this.els.commandText = cmdText;
@@ -260,7 +268,7 @@
       const activitybar = createEl('aside', 'ide-activitybar');
       const actTop = createEl('div', 'ide-activity-top');
       this.els.actExplorer = createSvgButton('ide-activity-btn is-active', ICONS.explorer, 'Explorer (Ctrl+B)');
-      this.els.actSearch = createSvgButton('ide-activity-btn', ICONS.activitySearch, 'Search Files');
+      this.els.actSearch = createSvgButton('ide-activity-btn', ICONS.activitySearch, '搜书 / 最近书架 (Ctrl+P)');
       this.els.actGit = createSvgButton('ide-activity-btn', ICONS.git, 'Source Control (main)');
       this.els.actRun = createSvgButton('ide-activity-btn', ICONS.run, 'Run and Debug');
       actTop.appendChild(this.els.actExplorer);
@@ -503,12 +511,72 @@
       this.els.settingsPopover = popover;
       shell.appendChild(popover);
 
+      // 5.5 VS Code Quick Open 搜书与最近阅读书架面板
+      const qoBackdrop = createEl('div', 'ide-qo-backdrop');
+      const quickOpen = this._buildQuickOpenPanel();
+      this.els.qoBackdrop = qoBackdrop;
+      this.els.quickOpen = quickOpen;
+      shell.appendChild(qoBackdrop);
+      shell.appendChild(quickOpen);
+
       // 6. 右下角通知 Toast
       const toast = createEl('div', 'ide-toast');
       this.els.toast = toast;
       shell.appendChild(toast);
 
       this.shadowRoot.appendChild(shell);
+    }
+
+    /**
+     * 构建 VS Code Quick Open 风格搜书与最近书架面板
+     */
+    _buildQuickOpenPanel() {
+      const panel = createEl('div', 'ide-quick-open');
+      panel.setAttribute('role', 'dialog');
+      panel.setAttribute('aria-label', 'Quick Open — 搜书与书架');
+
+      const header = createEl('div', 'ide-qo-header');
+      const inputWrap = createEl('div', 'ide-qo-input-wrap');
+      const icon = createEl('span', 'ide-qo-input-icon');
+      icon.innerHTML = ICONS.search;
+      const input = createEl('input', 'ide-qo-input');
+      input.type = 'text';
+      input.placeholder = '输入书名或作者按回车搜索（留空显示最近阅读书架）...';
+      input.setAttribute('autocomplete', 'off');
+      inputWrap.appendChild(icon);
+      inputWrap.appendChild(input);
+
+      const submitBtn = createEl('button', 'ide-qo-submit', '搜索');
+      submitBtn.type = 'button';
+
+      header.appendChild(inputWrap);
+      header.appendChild(submitBtn);
+      panel.appendChild(header);
+
+      const secBar = createEl('div', 'ide-qo-section-bar');
+      const secTitle = createEl('span', 'ide-qo-section-title', 'RECENT WORKSPACES · 最近阅读');
+      const secHint = createEl('span', 'ide-qo-section-hint', '↑↓ 选择 · Enter 打开 · Esc 关闭');
+      secBar.appendChild(secTitle);
+      secBar.appendChild(secHint);
+      panel.appendChild(secBar);
+
+      const list = createEl('div', 'ide-qo-list');
+      panel.appendChild(list);
+
+      const footer = createEl('div', 'ide-qo-footer');
+      const footerLeft = createEl('span', '', '支持搜索努努书坊全站书籍，点击自动直达第一章');
+      const footerRight = createEl('span', '', 'Ctrl+P 随时唤起');
+      footer.appendChild(footerLeft);
+      footer.appendChild(footerRight);
+      panel.appendChild(footer);
+
+      this.els.qoInput = input;
+      this.els.qoSubmit = submitBtn;
+      this.els.qoSectionTitle = secTitle;
+      this.els.qoSectionHint = secHint;
+      this.els.qoList = list;
+
+      return panel;
     }
 
     /**
@@ -731,7 +799,53 @@
         }
       });
 
-      on(this.els.commandBox, 'click', () => this._focusTreeSearch());
+      on(this.els.commandBox, 'click', () => this.toggleQuickOpen(true));
+
+      // Quick Open 面板交互事件
+      on(this.els.qoBackdrop, 'click', () => this.toggleQuickOpen(false));
+      on(this.els.qoSubmit, 'click', () => this._triggerBookSearch());
+      on(this.els.qoInput, 'input', () => {
+        const val = (this.els.qoInput.value || '').trim();
+        if (!val) {
+          this._qoMode = 'recent';
+          this._renderQuickOpenList();
+        }
+      });
+      on(this.els.qoInput, 'keydown', (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          this.toggleQuickOpen(false);
+          return;
+        }
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          if (this._qoItems.length > 0) {
+            this._qoSelectedIndex = (this._qoSelectedIndex + 1) % this._qoItems.length;
+            this._updateQuickOpenSelection();
+          }
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          if (this._qoItems.length > 0) {
+            this._qoSelectedIndex = (this._qoSelectedIndex - 1 + this._qoItems.length) % this._qoItems.length;
+            this._updateQuickOpenSelection();
+          }
+          return;
+        }
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          const val = (this.els.qoInput.value || '').trim();
+          if (val && (this._qoMode !== 'search' || val !== this._qoLastQuery)) {
+            this._triggerBookSearch();
+          } else if (this._qoItems[this._qoSelectedIndex]) {
+            this._selectQuickOpenItem(this._qoItems[this._qoSelectedIndex]);
+          } else if (val) {
+            this._triggerBookSearch();
+          }
+        }
+      });
 
       // 标题栏右侧按钮
       on(this.els.btnToggleSidebar, 'click', () => {
@@ -758,7 +872,7 @@
       });
       on(this.els.actSearch, 'click', () => {
         this._setActiveActivity(this.els.actSearch);
-        this._focusTreeSearch();
+        this.toggleQuickOpen(true);
       });
       on(this.els.actGit, 'click', () => {
         this._setActiveActivity(this.els.actGit);
@@ -1119,6 +1233,7 @@
         this.els.btnBoss.classList.add('is-boss-active');
         this.els.statusBoss.classList.add('is-boss-active');
         this.toggleSettingsPopover(false);
+        this.toggleQuickOpen(false);
 
         if (this.els.treeFilter && this.els.treeFilter.value) {
           this.els.treeFilter.value = '';
@@ -1768,6 +1883,194 @@
       const lang = this.settings.language || 'typescript';
       const list = FAKE_TERMINAL_TEMPLATES[lang] || FAKE_TERMINAL_TEMPLATES.typescript;
       list.forEach((item) => this.appendTerminalLog(item.text, item.level));
+    }
+
+    setBookshelf(list) {
+      this.bookshelf = Array.isArray(list) ? list : [];
+      if (this.quickOpenOpen && this._qoMode === 'recent') {
+        this._renderQuickOpenList();
+      }
+    }
+
+    toggleQuickOpen(force) {
+      if (this.bossMode) return;
+      const next = typeof force === 'boolean' ? force : !this.quickOpenOpen;
+      this.quickOpenOpen = next;
+      if (next) {
+        this.toggleSettingsPopover(false);
+        this._qoMode = (this.els.qoInput.value || '').trim() && this._qoLastQuery ? 'search' : 'recent';
+        this._renderQuickOpenList();
+      }
+      if (this.els.quickOpen) this.els.quickOpen.classList.toggle('is-open', next);
+      if (this.els.qoBackdrop) this.els.qoBackdrop.classList.toggle('is-open', next);
+      if (next && this.els.qoInput) {
+        setTimeout(() => {
+          this.els.qoInput.focus();
+          this.els.qoInput.select();
+        }, 20);
+      }
+    }
+
+    async _triggerBookSearch() {
+      const query = (this.els.qoInput ? this.els.qoInput.value : '').trim();
+      if (!query) {
+        this._qoMode = 'recent';
+        this._renderQuickOpenList();
+        return;
+      }
+      if (!this.callbacks.onSearchBooks || this._qoSearching) return;
+
+      this._qoSearching = true;
+      this._qoMode = 'search';
+      this._qoLastQuery = query;
+      if (this.els.qoSubmit) {
+        this.els.qoSubmit.disabled = true;
+        this.els.qoSubmit.textContent = '搜索中…';
+      }
+      if (this.els.qoSectionTitle) {
+        this.els.qoSectionTitle.textContent = `SEARCHING · "${query}"`;
+      }
+      if (this.els.qoList) {
+        this.els.qoList.textContent = '';
+        this.els.qoList.appendChild(createEl('div', 'ide-qo-empty', '正在检索书籍列表…'));
+      }
+
+      try {
+        const res = await this.callbacks.onSearchBooks(query);
+        if (!res || res.ok === false) {
+          this._qoItems = [];
+          this._renderQuickOpenError((res && res.error) || '搜索暂时不可用，请稍后重试');
+        } else {
+          this._qoItems = Array.isArray(res.results) ? res.results : [];
+          this._qoSelectedIndex = 0;
+          this._renderQuickOpenList(query);
+        }
+      } catch (err) {
+        this._qoItems = [];
+        this._renderQuickOpenError((err && err.message) || '网络异常，请稍后重试');
+      } finally {
+        this._qoSearching = false;
+        if (this.els.qoSubmit) {
+          this.els.qoSubmit.disabled = false;
+          this.els.qoSubmit.textContent = '搜索';
+        }
+      }
+    }
+
+    _renderQuickOpenError(msg) {
+      if (!this.els.qoList) return;
+      this.els.qoList.textContent = '';
+      this.els.qoList.appendChild(createEl('div', 'ide-qo-empty', String(msg || '搜索失败')));
+    }
+
+    _renderQuickOpenList(queryLabel) {
+      const listEl = this.els.qoList;
+      if (!listEl) return;
+      listEl.textContent = '';
+
+      if (this._qoMode === 'recent') {
+        this._qoItems = this.bookshelf.map((b) => Object.assign({ _kind: 'recent' }, b));
+        this._qoSelectedIndex = 0;
+        if (this.els.qoSectionTitle) {
+          this.els.qoSectionTitle.textContent = `RECENT WORKSPACES · 最近阅读 (${this._qoItems.length})`;
+        }
+        if (this._qoItems.length === 0) {
+          listEl.appendChild(
+            createEl('div', 'ide-qo-empty', '暂无最近阅读记录。在上方输入书名或作者（如「三体」「大唐明月」「东野圭吾」）按回车即可直接搜书！')
+          );
+          return;
+        }
+      } else {
+        if (this.els.qoSectionTitle) {
+          this.els.qoSectionTitle.textContent = `SEARCH RESULTS · "${queryLabel || this._qoLastQuery || ''}" (${this._qoItems.length})`;
+        }
+        if (this._qoItems.length === 0) {
+          listEl.appendChild(
+            createEl('div', 'ide-qo-empty', '未找到相关书籍，试试换个更简短的书名或作者关键词。')
+          );
+          return;
+        }
+      }
+
+      const frag = document.createDocumentFragment();
+      this._qoItems.forEach((item, idx) => {
+        const row = createEl('div', 'ide-qo-item' + (idx === this._qoSelectedIndex ? ' is-selected' : ''));
+        row.dataset.qoIndex = String(idx);
+
+        const icon = createEl('span', 'ide-qo-item-icon', item._kind === 'recent' ? 'RE' : 'BK');
+        const body = createEl('div', 'ide-qo-item-body');
+
+        const titleRow = createEl('div', 'ide-qo-title-row');
+        const title = createEl('span', 'ide-qo-title', item.title || item.bookTitle || '未命名书籍');
+        titleRow.appendChild(title);
+
+        if (item.author) {
+          titleRow.appendChild(createEl('span', 'ide-qo-author', item.author));
+        }
+        if (item.tag) {
+          titleRow.appendChild(createEl('span', 'ide-qo-tag', item.tag));
+        }
+        body.appendChild(titleRow);
+
+        const subText =
+          item._kind === 'recent'
+            ? `上次读到：${item.chapterTitle || '当前章节'}`
+            : item.desc || item.bookUrl || '';
+        if (subText) {
+          body.appendChild(createEl('div', 'ide-qo-desc', subText));
+        }
+
+        const right = createEl('div', 'ide-qo-right');
+        const src = item.source || item.hostname || '';
+        if (src) {
+          right.appendChild(createEl('span', 'ide-qo-source', src));
+        }
+        if (item._kind === 'recent') {
+          const delBtn = createEl('button', 'ide-qo-del', '×');
+          delBtn.type = 'button';
+          delBtn.title = '从最近阅读移除';
+          delBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            if (this.callbacks.onRemoveShelfItem) {
+              this.callbacks.onRemoveShelfItem(item);
+            }
+          });
+          right.appendChild(delBtn);
+        }
+
+        row.appendChild(icon);
+        row.appendChild(body);
+        row.appendChild(right);
+
+        row.addEventListener('mouseenter', () => {
+          this._qoSelectedIndex = idx;
+          this._updateQuickOpenSelection();
+        });
+        row.addEventListener('click', () => this._selectQuickOpenItem(item));
+
+        frag.appendChild(row);
+      });
+
+      listEl.appendChild(frag);
+    }
+
+    _updateQuickOpenSelection() {
+      if (!this.els.qoList) return;
+      const rows = this.els.qoList.querySelectorAll('.ide-qo-item');
+      rows.forEach((r, idx) => {
+        const sel = idx === this._qoSelectedIndex;
+        r.classList.toggle('is-selected', sel);
+        if (sel) {
+          r.scrollIntoView({ block: 'nearest' });
+        }
+      });
+    }
+
+    async _selectQuickOpenItem(item) {
+      if (!item || !this.callbacks.onOpenBook) return;
+      this.showToast(`正在打开《${item.title || item.bookTitle || '新书'}》…`);
+      this.toggleQuickOpen(false);
+      await this.callbacks.onOpenBook(item);
     }
 
     showToast(message) {

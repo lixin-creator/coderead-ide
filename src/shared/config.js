@@ -9,6 +9,7 @@
 
   NS.STORAGE_KEY = 'coderead_ide_settings_v1';
   NS.PROGRESS_KEY = 'coderead_ide_progress_v1';
+  NS.SHELF_KEY = 'coderead_ide_bookshelf_v1';
 
   /**
    * 内置默认自动识别的常见小说站根域名（其余任意网站可一键加入 autoDomains 自动生效）

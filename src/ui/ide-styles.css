@@ -1824,7 +1824,299 @@ button {
 }
 
 /* --------------------------------------------------------------------------
-   15. 窄窗口响应式降级保护
+   15. VS Code Quick Open 站内搜书与最近书架面板 (.ide-quick-open)
+   -------------------------------------------------------------------------- */
+.ide-command-kbd {
+  margin-left: auto;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-family: var(--ide-code-font);
+  color: var(--ide-muted-fg, #858585);
+  background: rgba(128, 128, 128, 0.14);
+  border: 1px solid var(--ide-border-subtle, rgba(128, 128, 128, 0.25));
+  flex-shrink: 0;
+}
+
+.ide-qo-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483644;
+  background: rgba(0, 0, 0, 0.32);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.14s ease, visibility 0.14s ease;
+}
+
+.ide-qo-backdrop.is-open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.ide-quick-open {
+  position: fixed;
+  top: 40px;
+  left: 50%;
+  transform: translateX(-50%) translateY(-8px) scale(0.985);
+  width: min(600px, calc(100vw - 28px));
+  max-height: min(520px, calc(100vh - 80px));
+  z-index: 2147483646;
+  display: flex;
+  flex-direction: column;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--ide-popover-bg, #252526);
+  color: var(--ide-popover-fg, #cccccc);
+  border: 1px solid var(--ide-popover-border, #454545);
+  box-shadow: var(--ide-popover-shadow, 0 14px 40px rgba(0, 0, 0, 0.6));
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.14s ease, transform 0.14s ease, visibility 0.14s ease;
+}
+
+.ide-quick-open.is-open {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(-50%) translateY(0) scale(1);
+  pointer-events: auto;
+}
+
+.ide-qo-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--ide-border-subtle, #333333);
+  background: var(--ide-titlebar-bg, #2d2d2d);
+}
+
+.ide-qo-input-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 9px;
+  height: 32px;
+  border-radius: 5px;
+  background: var(--ide-input-bg, #1e1e1e);
+  border: 1px solid var(--ide-accent, #007acc);
+}
+
+.ide-qo-input-icon {
+  display: inline-flex;
+  color: var(--ide-muted-fg, #858585);
+  flex-shrink: 0;
+}
+
+.ide-qo-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--ide-input-fg, #e6edf3);
+  font-size: 13px;
+  font-family: var(--ide-ui-font);
+}
+
+.ide-qo-input::placeholder {
+  color: var(--ide-muted-fg, #858585);
+}
+
+.ide-qo-submit {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 5px;
+  border: 1px solid var(--ide-accent, #007acc);
+  background: var(--ide-accent, #007acc);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: filter 0.12s ease;
+}
+
+.ide-qo-submit:hover {
+  filter: brightness(1.1);
+}
+
+.ide-qo-submit:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.ide-qo-section-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  font-size: 11px;
+  color: var(--ide-muted-fg, #858585);
+  border-bottom: 1px solid var(--ide-border-subtle, #333333);
+  user-select: none;
+}
+
+.ide-qo-section-title {
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.ide-qo-list {
+  flex: 1;
+  min-height: 120px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding: 4px 6px;
+}
+
+.ide-qo-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 9px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background 0.1s ease;
+  user-select: none;
+}
+
+.ide-qo-item:hover,
+.ide-qo-item.is-selected {
+  background: var(--ide-list-active-bg, rgba(0, 122, 204, 0.24));
+}
+
+.ide-qo-item-icon {
+  margin-top: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9.5px;
+  font-weight: 700;
+  font-family: var(--ide-code-font);
+  color: var(--ide-accent, #58a6ff);
+  background: var(--ide-accent-soft, rgba(0, 122, 204, 0.16));
+  flex-shrink: 0;
+}
+
+.ide-qo-item-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ide-qo-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ide-qo-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ide-tab-active-fg, #ffffff);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ide-qo-author {
+  font-size: 11.5px;
+  color: var(--ide-muted-fg, #9a9a9a);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ide-qo-tag {
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 10px;
+  color: var(--ide-accent, #58a6ff);
+  background: var(--ide-accent-soft, rgba(0, 122, 204, 0.14));
+  flex-shrink: 0;
+}
+
+.ide-qo-desc {
+  font-size: 11.5px;
+  color: var(--ide-muted-fg, #8b949e);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ide-qo-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.ide-qo-source {
+  font-size: 10.5px;
+  font-family: var(--ide-code-font);
+  color: var(--ide-muted-fg, #7d8590);
+}
+
+.ide-qo-del {
+  width: 20px;
+  height: 20px;
+  border-radius: 3px;
+  border: 0;
+  background: transparent;
+  color: var(--ide-muted-fg, #858585);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.ide-qo-item:hover .ide-qo-del,
+.ide-qo-item.is-selected .ide-qo-del {
+  opacity: 1;
+}
+
+.ide-qo-del:hover {
+  background: rgba(241, 76, 76, 0.22);
+  color: #f87171;
+}
+
+.ide-qo-empty {
+  padding: 28px 16px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--ide-muted-fg, #858585);
+  line-height: 1.6;
+}
+
+.ide-qo-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  font-size: 11px;
+  color: var(--ide-muted-fg, #858585);
+  border-top: 1px solid var(--ide-border-subtle, #333333);
+  background: var(--ide-titlebar-bg, #2d2d2d);
+  user-select: none;
+}
+
+/* --------------------------------------------------------------------------
+   16. 窄窗口响应式降级保护
    -------------------------------------------------------------------------- */
 @media (max-width: 960px) {
   .ide-menu-item:nth-child(n + 6) {
