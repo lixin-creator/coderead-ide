@@ -500,9 +500,21 @@ button {
 .ide-tree-list {
   flex: 1 1 auto;
   min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(100%, max-content);
+  align-content: start;
   overflow-y: auto;
-  overflow-x: hidden;
+  overflow-x: auto;
   padding: 2px 0 6px;
+}
+
+.ide-tree-list::-webkit-scrollbar {
+  width: 8px;
+  height: 7px;
+}
+
+.ide-tree-list::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 .ide-tree-folder {
@@ -534,7 +546,8 @@ button {
 
 .ide-tree-item {
   height: 25px;
-  padding: 0 10px 0 26px;
+  min-width: 100%;
+  padding: 0 16px 0 26px;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -543,7 +556,6 @@ button {
   border-left: 2px solid transparent;
   cursor: pointer;
   white-space: nowrap;
-  overflow: hidden;
   transition: background 0.1s ease, color 0.1s ease;
 }
 
@@ -626,26 +638,19 @@ button {
 }
 
 .ide-tree-fname {
-  flex: 1 1 70%;
-  min-width: 118px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  flex: 0 0 auto;
+  min-width: 158px;
   white-space: nowrap;
 }
 
 .ide-tree-hint {
-  flex: 0 1 30%;
-  min-width: 0;
-  max-width: 68px;
-  margin-left: 6px;
+  flex: 0 0 auto;
+  margin-left: 10px;
   font-family: var(--ide-code-font);
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--ide-muted-fg, #858585);
-  opacity: 0.56;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  opacity: 0.65;
   white-space: nowrap;
-  text-align: right;
 }
 
 .ide-tree-item.is-active .ide-tree-hint {
