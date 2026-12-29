@@ -2848,8 +2848,10 @@
 
     const metricsPrefix = (profile.metricsPrefix || toSnakeCase(profile.projectName) || 'core_service').slice(0, 18);
     const pascalPool = profile.types || [];
-    const camelPool = (profile.funcs || []).concat(profile.vars || []);
-    const snakePool = (profile.funcs || []).concat(profile.vars || []).map(toSnakeCase);
+    const varCamelPool = (profile.vars || []).concat(profile.funcs || []);
+    const funcCamelPool = (profile.funcs || []).concat(profile.vars || []);
+    const varSnakePool = (profile.vars || []).concat(profile.funcs || []).map(toSnakeCase);
+    const funcSnakePool = (profile.funcs || []).concat(profile.vars || []).map(toSnakeCase);
 
     if (language === 'typescript') {
       const tPayload = pickUnique(pascalPool, used, toPascalCase, ['DomainPayload', 'TaskPayload']);
@@ -2857,14 +2859,14 @@
       const tContext = pickUnique(pascalPool, used, toPascalCase, ['RuntimeContext', 'ServiceContext']);
       const tOptions = pickUnique(pascalPool, used, toPascalCase, ['StageOptions', 'RunOptions']);
 
-      const vCache = pickUnique(camelPool, used, toCamelCase, ['stateCache', 'localStore']);
-      const vLru = pickUnique(camelPool, used, toCamelCase, ['entryIndex', 'hotStore']);
-      const vLock = pickUnique(camelPool, used, toCamelCase, ['leaseGuard', 'syncLock']);
-      const vQuota = pickUnique(camelPool, used, toCamelCase, ['ratePolicy', 'limitGuard']);
-      const vBreaker = pickUnique(camelPool, used, toCamelCase, ['healthGuard', 'routeBreaker']);
-      const vOutbox = pickUnique(camelPool, used, toCamelCase, ['eventStore', 'recordRepo']);
-      const vRouter = pickUnique(camelPool, used, toCamelCase, ['routeEngine', 'edgeRouter']);
-      const vPool = pickUnique(camelPool, used, toCamelCase, ['taskRunner', 'execPool']);
+      const vCache = pickUnique(varCamelPool, used, toCamelCase, ['stateCache', 'localStore']);
+      const vLru = pickUnique(varCamelPool, used, toCamelCase, ['entryIndex', 'hotStore']);
+      const vLock = pickUnique(varCamelPool, used, toCamelCase, ['leaseGuard', 'syncLock']);
+      const vQuota = pickUnique(varCamelPool, used, toCamelCase, ['ratePolicy', 'limitGuard']);
+      const vBreaker = pickUnique(varCamelPool, used, toCamelCase, ['healthGuard', 'routeBreaker']);
+      const vOutbox = pickUnique(varCamelPool, used, toCamelCase, ['eventStore', 'recordRepo']);
+      const vRouter = pickUnique(varCamelPool, used, toCamelCase, ['routeEngine', 'edgeRouter']);
+      const vPool = pickUnique(varCamelPool, used, toCamelCase, ['taskRunner', 'execPool']);
 
       const modSlug = toCamelCase(profile.projectName || 'core') || 'core';
       const seg0 = toCamelCase(profile.folderSegments && profile.folderSegments[0]) || 'store';
@@ -2895,9 +2897,9 @@
     if (language === 'python') {
       const pyPkg = profile.pythonPackage || toSnakeCase(profile.projectName) || 'core_app';
       const tCtx = pickUnique(pascalPool, used, toPascalCase, ['ServiceContext', 'WorkerContext']);
-      const vCache = pickUnique(snakePool, used, toSnakeCase, ['state_cache', 'result_cache']);
-      const vCoord = pickUnique(snakePool, used, toSnakeCase, ['task_coordinator', 'sync_manager']);
-      const fnPrefix = pickUnique(snakePool, used, toSnakeCase, ['run_pipeline', 'execute_job']);
+      const vCache = pickUnique(varSnakePool, used, toSnakeCase, ['state_cache', 'result_cache']);
+      const vCoord = pickUnique(varSnakePool, used, toSnakeCase, ['task_coordinator', 'sync_manager']);
+      const fnPrefix = pickUnique(funcSnakePool, used, toSnakeCase, ['run_pipeline', 'execute_job']);
 
       addLiteralRep('from app.core.telemetry', `from ${pyPkg}.telemetry`);
       addLiteralRep('from app.infra.cache', `from ${pyPkg}.cache`);
@@ -2919,7 +2921,7 @@
       const tReceipt = pickUnique(pascalPool, used, toPascalCase, ['ExecutionReceipt', 'TaskResult']);
       const tRequest = pickUnique(pascalPool, used, toPascalCase, ['ServiceRequest', 'CommandPayload']);
       const tCtx = pickUnique(pascalPool, used, toPascalCase, ['ServiceContext', 'RequestContext']);
-      const fnVerb = pickUnique(camelPool, used, toCamelCase, ['processBatch', 'executeStage']);
+      const fnVerb = pickUnique(funcCamelPool, used, toCamelCase, ['processBatch', 'executeStage']);
 
       addLiteralRep('package com.nebula.core.settlement;', `package ${javaPkg};`);
       addLiteralRep('com.nebula.core.audit.', `${javaPkg}.audit.`);
@@ -2943,7 +2945,7 @@
       const tRouter = pickUnique(pascalPool, used, toPascalCase, ['ServiceRouter', 'CoreHandler']);
       const tResp = pickUnique(pascalPool, used, toPascalCase, ['HandlerResponse', 'TaskResponse']);
       const tReq = pickUnique(pascalPool, used, toPascalCase, ['HandlerRequest', 'TaskRequest']);
-      const fnVerb = pickUnique(pascalPool, used, toPascalCase, ['ProcessStage', 'ExecuteSegment']);
+      const fnVerb = pickUnique(funcCamelPool, used, toPascalCase, ['ProcessStage', 'ExecuteSegment']);
 
       addLiteralRep('"kestrel/internal/proxy/', `"${goMod}/internal/`);
       addLiteralRep('"mesh.', `"${metricsPrefix}.`);
@@ -3356,6 +3358,235 @@
 
       if (fileNames.length === 0) return null;
 
+      // 合并大仓抽样顺带收集的同语言真实文件名/目录路径（不读文件内容，零 IO 成本）
+      const extraFileNames = Array.isArray(opts.extraFileNames) ? opts.extraFileNames : [];
+      for (let i = 0; i < extraFileNames.length && fileNames.length < 24; i += 1) {
+        const extraName = String(extraFileNames[i] || '').trim();
+        if (!extraName || !/^[A-Za-z0-9._-]+$/.test(extraName)) continue;
+        if (inferLang(extraName) !== dominantLang) continue;
+        if (!fileNameSet.has(extraName)) {
+          fileNameSet.add(extraName);
+          fileNames.push(extraName);
+        }
+      }
+      const extraFolderPaths = Array.isArray(opts.extraFolderPaths) ? opts.extraFolderPaths : [];
+      for (let i = 0; i < extraFolderPaths.length && folderPaths.length < 12; i += 1) {
+        const fp = String(extraFolderPaths[i] || '').trim();
+        if (fp && /^[A-Za-z0-9/_.-]+$/.test(fp) && !folderPathSet.has(fp)) {
+          folderPathSet.add(fp);
+          folderPaths.push(fp);
+          fp.split('/').forEach((seg) => {
+            if (/^[A-Za-z][A-Za-z0-9_-]{2,20}$/.test(seg) && !folderSegSet.has(seg)) {
+              folderSegSet.add(seg);
+              folderSegments.push(seg);
+            }
+          });
+        }
+      }
+
+      // ===== 极小代码库同域智能补全引擎 =====
+      // 当项目文件较少或符号匮乏时，基于已提取的真实领域词根按语言规范自动补齐至完整工程规模，避免 _v2/_v3 刷屏与词表干瘪
+      const realFileCount = sourceItems.length;
+      const realFileNameCount = fileNames.length;
+      let didEnrich = false;
+
+      const GENERIC_STEMS = new Set([
+        'index', 'main', 'app', 'util', 'utils', 'helper', 'helpers', 'common',
+        'base', 'core', 'demo', 'sample', 'test', 'tests', 'init', 'setup',
+        'config', 'settings', 'types', 'model', 'models', 'mod', 'lib', 'run', 'cli', 'script',
+        'mini', 'tiny', 'small', 'simple', 'basic', 'quick', 'fast', 'new', 'old', 'my',
+        'project', 'repo', 'code', 'workspace', 'example', 'starter', 'template'
+      ]);
+
+      // 提取项目核心英文词根（用于小仓衍生同域模块与符号）
+      const stemCandidates = [];
+      const pushStem = (raw) => {
+        const clean = String(raw || '').replace(/\.[^.]+$/, '');
+        const tokens = clean
+          .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+          .replace(/[^A-Za-z0-9]+/g, ' ')
+          .trim()
+          .split(/\s+/)
+          .filter((t) => /^[A-Za-z][A-Za-z0-9]{2,14}$/.test(t));
+        for (let i = 0; i < tokens.length; i += 1) {
+          const low = tokens[i].toLowerCase();
+          if (!GENERIC_STEMS.has(low) && !RESERVED_IDENTIFIERS.has(low) && !stemCandidates.includes(low)) {
+            stemCandidates.push(low);
+          }
+        }
+      };
+
+      fileNames.forEach(pushStem);
+      types.slice(0, 6).forEach(pushStem);
+      folderSegments.slice(0, 4).forEach(pushStem);
+      pushStem(finalProject);
+
+      const langFallbackStems = {
+        typescript: ['runtime', 'session', 'ledger'],
+        python: ['pipeline', 'feature', 'worker'],
+        java: ['domain', 'account', 'ledger'],
+        go: ['mesh', 'shard', 'stream']
+      };
+      const fallbackPool = langFallbackStems[dominantLang] || langFallbackStems.typescript;
+      fallbackPool.forEach((s) => {
+        if (!stemCandidates.includes(s)) stemCandidates.push(s);
+      });
+
+      const primaryStem = stemCandidates[0] || 'runtime';
+      const secondaryStem = stemCandidates[1] || primaryStem;
+
+      // 保持与用户原有文件一致的主扩展名（如 .js / .tsx / .ts / .py / .java / .go）
+      const extCounts = {};
+      fileNames.forEach((fn) => {
+        const m = fn.match(/(\.[A-Za-z0-9]+)$/);
+        if (m) extCounts[m[1]] = (extCounts[m[1]] || 0) + 1;
+      });
+      let dominantExt = dominantLang === 'python' ? '.py' : dominantLang === 'java' ? '.java' : dominantLang === 'go' ? '.go' : '.ts';
+      let maxExtCount = 0;
+      Object.keys(extCounts).forEach((ext) => {
+        if (extCounts[ext] > maxExtCount) {
+          maxExtCount = extCounts[ext];
+          dominantExt = ext;
+        }
+      });
+
+      const fileNameLowerSet = new Set(fileNames.map((n) => n.toLowerCase()));
+      const MIN_TARGET_FILES = 12;
+
+      if (fileNames.length < MIN_TARGET_FILES) {
+        didEnrich = true;
+        const roleTemplates = {
+          typescript: [
+            'Dispatcher', 'Repository', 'Validator', 'Client', 'Store', 'Coordinator',
+            'Guard', 'Scheduler', 'Router', 'Middleware', 'Reconciler', 'Collector',
+            'Resolver', 'Builder'
+          ],
+          python: [
+            'worker', 'scheduler', 'parser', 'store', 'client', 'validator',
+            'pipeline', 'cache', 'router', 'metrics', 'registry', 'coordinator',
+            'handler', 'service'
+          ],
+          java: [
+            'Service', 'Repository', 'Controller', 'Validator', 'Client', 'Coordinator',
+            'Processor', 'Registry', 'Guard', 'Dispatcher', 'Scheduler', 'Metrics',
+            'Handler', 'Store'
+          ],
+          go: [
+            'handler', 'router', 'store', 'client', 'worker', 'pool',
+            'guard', 'scheduler', 'metrics', 'codec', 'registry', 'syncer',
+            'limiter', 'proxy'
+          ]
+        };
+        const roles = roleTemplates[dominantLang] || roleTemplates.typescript;
+
+        for (let i = 0; i < roles.length && fileNames.length < MIN_TARGET_FILES; i += 1) {
+          const stem = i % 3 === 2 ? secondaryStem : primaryStem;
+          const role = roles[i];
+          let candidate = '';
+          if (dominantLang === 'typescript') {
+            const camelStem = toCamelCase(stem) || 'core';
+            candidate = `${camelStem}${role}${dominantExt}`;
+          } else if (dominantLang === 'java') {
+            const pascalStem = toPascalCase(stem) || 'Core';
+            candidate = `${pascalStem}${role}${dominantExt}`;
+          } else {
+            const snakeStem = toSnakeCase(stem) || 'core';
+            candidate = `${snakeStem}_${role}${dominantExt}`;
+          }
+          const low = candidate.toLowerCase();
+          if (candidate.length <= 32 && !fileNameLowerSet.has(low)) {
+            fileNameLowerSet.add(low);
+            fileNames.push(candidate);
+          }
+        }
+      }
+
+      // 补齐类型词表至至少 10 个
+      const typeLowerSet = new Set(types.map((t) => t.toLowerCase()));
+      if (types.length < 10) {
+        didEnrich = true;
+        const typeSuffixes = [
+          'Context', 'Payload', 'Receipt', 'Options', 'Snapshot', 'Record',
+          'Policy', 'Session', 'Request', 'Response', 'Repository', 'Coordinator'
+        ];
+        for (let i = 0; i < typeSuffixes.length && types.length < 10; i += 1) {
+          const stem = i % 3 === 2 ? secondaryStem : primaryStem;
+          const cand = `${toPascalCase(stem)}${typeSuffixes[i]}`;
+          if (isValidBusinessIdent(cand, 'pascal') && !typeLowerSet.has(cand.toLowerCase())) {
+            typeLowerSet.add(cand.toLowerCase());
+            types.push(cand);
+          }
+        }
+      }
+
+      // 补齐函数词表至至少 10 个
+      const funcLowerSet = new Set(funcs.map((f) => f.toLowerCase()));
+      if (funcs.length < 10) {
+        didEnrich = true;
+        const verbs = [
+          'dispatch', 'reconcile', 'validate', 'resolve', 'sync',
+          'publish', 'commit', 'refresh', 'collect', 'evaluate', 'schedule', 'process'
+        ];
+        for (let i = 0; i < verbs.length && funcs.length < 10; i += 1) {
+          const stem = i % 3 === 2 ? secondaryStem : primaryStem;
+          const cand = dominantLang === 'python'
+            ? `${verbs[i]}_${toSnakeCase(stem)}`
+            : `${verbs[i]}${toPascalCase(stem)}`;
+          if (isValidBusinessIdent(cand) && !funcLowerSet.has(cand.toLowerCase())) {
+            funcLowerSet.add(cand.toLowerCase());
+            funcs.push(cand);
+          }
+        }
+      }
+
+      // 补齐变量词表至至少 10 个
+      const varLowerSet = new Set(vars.map((v) => v.toLowerCase()));
+      if (vars.length < 10) {
+        didEnrich = true;
+        const varSuffixes = [
+          'Cache', 'Store', 'Guard', 'Router', 'Pool',
+          'Lock', 'Index', 'Queue', 'Repo', 'Limiter', 'Broker', 'Registry'
+        ];
+        for (let i = 0; i < varSuffixes.length && vars.length < 10; i += 1) {
+          const stem = i % 3 === 2 ? secondaryStem : primaryStem;
+          const cand = dominantLang === 'python' || dominantLang === 'go'
+            ? `${toSnakeCase(stem)}_${varSuffixes[i].toLowerCase()}`
+            : `${toCamelCase(stem)}${varSuffixes[i]}`;
+          if (isValidBusinessIdent(cand) && !varLowerSet.has(cand.toLowerCase())) {
+            varLowerSet.add(cand.toLowerCase());
+            vars.push(cand);
+          }
+        }
+      }
+
+      // 补齐默认包名与目录路径，避免极小仓在根目录只有一个文件时回退成硬编码的 atlas/nebula/kestrel
+      const stemSnake = toSnakeCase(primaryStem) || 'core';
+      const projCompact = (toCamelCase(finalProject) || stemSnake).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 14) || 'app';
+      if (!javaPackage && dominantLang === 'java') {
+        javaPackage = `com.${projCompact}.${stemSnake.replace(/_/g, '')}`;
+      }
+      if (!pythonPackage && dominantLang === 'python') {
+        pythonPackage = `${toSnakeCase(finalProject).slice(0, 16) || 'app'}.${stemSnake}`;
+      }
+      if (!goModule && dominantLang === 'go') {
+        goModule = toSnakeCase(finalProject).replace(/_/g, '-').slice(0, 20) || 'service';
+      }
+      if (folderPaths.length === 0) {
+        didEnrich = true;
+        if (dominantLang === 'python') {
+          folderPaths.push(`app/${stemSnake}`, 'app/core');
+        } else if (dominantLang === 'java') {
+          folderPaths.push(`src/main/java/${(javaPackage || `com.${projCompact}.core`).replace(/\./g, '/')}`);
+        } else if (dominantLang === 'go') {
+          folderPaths.push(`internal/${stemSnake}`, 'pkg/core');
+        } else {
+          folderPaths.push(`src/${stemSnake}`, 'src/core');
+        }
+        if (folderSegments.length === 0) {
+          folderSegments.push(stemSnake, 'core');
+        }
+      }
+
       return {
         projectName: finalProject,
         language: dominantLang,
@@ -3369,7 +3600,14 @@
         types,
         funcs,
         vars,
-        sourceFileCount: sourceItems.length,
+        sourceFileCount: realFileCount,
+        realFileCount,
+        realFileNameCount,
+        enriched: didEnrich,
+        enrichedFileCount: Math.max(0, fileNames.length - realFileNameCount),
+        sampledEarlyStop: Boolean(opts.earlyStopped),
+        scannedEntries: Number(opts.scannedEntries || 0),
+        elapsedMs: Number(opts.elapsedMs || 0),
         extractedSymbolCount: types.length + funcs.length + vars.length,
         updatedAt: Date.now()
       };

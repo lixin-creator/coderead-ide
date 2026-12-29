@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "CodeRead IDE — 小说伪装编程阅读器",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "将任意小说或文章阅读网页无缝伪装成 VS Code / IntelliJ IDEA / GitHub 等专业编程 IDE 界面，支持全网任意网站一键启用、多皮肤与多语言切换。",
   "permissions": [
     "storage",

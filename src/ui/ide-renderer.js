@@ -1950,13 +1950,20 @@
       const hasProfile = Boolean(this.domainProfile);
       if (this.els.btnImportRepo) {
         this.els.btnImportRepo.classList.toggle('is-domain-active', hasProfile);
-        this.els.btnImportRepo.title = hasProfile
-          ? `当前风格：${this.domainProfile.projectName}（已提取 ${this.domainProfile.extractedSymbolCount || 0} 个真实项目符号，点击切换项目）`
-          : '导入本地项目风格（提取真实文件名/类名/方法名，保持工整代码结构）';
+        if (hasProfile) {
+          const tag = this.domainProfile.sampledEarlyStop
+            ? '大仓快速抽样'
+            : this.domainProfile.enriched
+              ? '小仓智能补全'
+              : '真实项目风格';
+          this.els.btnImportRepo.title = `当前风格：${this.domainProfile.projectName}（${tag} · ${this.domainProfile.fileNames.length} 模块 / ${this.domainProfile.extractedSymbolCount || 0} 符号，点击切换项目）`;
+        } else {
+          this.els.btnImportRepo.title = '导入本地项目风格（支持大仓秒级抽样早停与小仓智能补全）';
+        }
       }
       if (this.els.popDomainVal) {
         this.els.popDomainVal.textContent = hasProfile
-          ? `${this.domainProfile.projectName} (${this.domainProfile.fileNames.length} 文件)`
+          ? `${this.domainProfile.projectName} (${this.domainProfile.fileNames.length} 模块)`
           : '内置默认';
       }
       if (this.els.btnPopDomainClear) {
@@ -1964,55 +1971,353 @@
       }
     }
 
-    openDomainRepoPicker() {
+    async openDomainRepoPicker(opts) {
+      if (this._repoPicking) return;
+      const fromMessage = Boolean(opts && opts.fromMessage);
+
+      // 优先使用 File System Access API (showDirectoryPicker)：逐层剪枝跳过 node_modules/.git，采满即停，大仓 0 卡死
+      if (typeof window.showDirectoryPicker === 'function') {
+        this._repoPicking = true;
+        try {
+          const dirHandle = await window.showDirectoryPicker({ mode: 'read' });
+          await this._importFromDirectoryHandle(dirHandle);
+          return;
+        } catch (err) {
+          const errName = err && err.name ? String(err.name) : '';
+          if (errName === 'AbortError') {
+            return;
+          }
+          // 从 Popup 异步消息触发时浏览器可能要求页面内用户手势；引导在页面内点一次按钮，绝不降级到会卡死大仓的 webkitdirectory
+          if (errName === 'SecurityError' || errName === 'NotAllowedError') {
+            this.toggleSettingsPopover(true);
+            this.showToast('请直接点击页内「导入项目」或右上角文件夹图标（支持大仓库秒级抽样）');
+            return;
+          }
+          // 其余环境异常（如受限沙盒）再回退到受限早停的 input 降级方案
+        } finally {
+          this._repoPicking = false;
+        }
+      }
+
       if (this.els.repoFolderInput) {
+        if (fromMessage) {
+          this.toggleSettingsPopover(true);
+        }
         this.els.repoFolderInput.value = '';
         this.els.repoFolderInput.click();
       }
     }
 
+    async _importFromDirectoryHandle(dirHandle) {
+      if (!dirHandle) return;
+      this.setLoading(true);
+      this.showToast(`正在抽样分析「${dirHandle.name || '本地项目'}」…`);
+      try {
+        const result = await this._sampleFromDirectoryHandle(dirHandle);
+        if (!result || result.loaded.length === 0) {
+          this.showToast('未找到常见源码文件（已自动跳过 node_modules / .git / 构建目录）');
+          return;
+        }
+        if (this.callbacks.onImportDomainRepo) {
+          this.callbacks.onImportDomainRepo(result.loaded, {
+            projectName: result.projectName,
+            extraFileNames: result.extraFileNames,
+            extraFolderPaths: result.extraFolderPaths,
+            earlyStopped: result.earlyStopped,
+            scannedEntries: result.scannedEntries,
+            visitedDirs: result.visitedDirs,
+            elapsedMs: result.elapsedMs
+          });
+        }
+      } catch (_) {
+        this.showToast('读取项目目录失败，请重试或换一个源码目录');
+      } finally {
+        this.setLoading(false);
+      }
+    }
+
+    /**
+     * BFS 分层目录剪枝 + 硬预算早停抽样器：
+     * - 遇到 node_modules / .git / dist / target 等重目录直接剪枝跳过，绝不进入
+     * - 优先钻入 src / app / lib / internal / pkg / core 等源码目录
+     * - 采满 16 个源码文件（仅读前 16KB）或触达条目/目录/时间上限立刻停止，大仓库毫秒级完成绝不卡死
+     */
+    async _sampleFromDirectoryHandle(dirHandle, customLimits) {
+      const limits = Object.assign(
+        {
+          maxReadFiles: 16,
+          maxTotalNames: 24,
+          maxScannedEntries: 160,
+          maxVisitedDirs: 40,
+          maxDepth: 5,
+          timeBudgetMs: 800,
+          maxFileBytesToRead: 16384,
+          minFileBytes: 8,
+          maxFileBytes: 2 * 1024 * 1024
+        },
+        customLimits || {}
+      );
+
+      const SKIP_DIRS = new Set([
+        'node_modules', '.git', '.svn', '.hg', 'dist', 'build', 'out', 'target',
+        '__pycache__', '.venv', 'venv', 'env', '.next', '.nuxt', '.output',
+        'vendor', '.idea', '.vscode', 'coverage', 'bin', 'obj', 'pods',
+        'gradle', '.gradle', 'release', 'debug', 'third_party', 'thirdparty',
+        'bower_components', 'jspm_packages', 'tmp', 'temp', 'logs', 'log',
+        'assets', 'static', 'public', 'images', 'img', 'fonts', 'media',
+        'docs', 'doc', 'examples', 'example', 'fixtures', 'testdata',
+        '__tests__', '__mocks__', 'test', 'tests', 'spec', 'specs', 'e2e',
+        '.cache', '.parcel-cache', '.turbo', '.pytest_cache', '.mypy_cache',
+        'site-packages', 'cmake-build-debug', 'cmake-build-release'
+      ]);
+      const PRIORITY_DIRS = new Set([
+        'src', 'app', 'lib', 'core', 'internal', 'pkg', 'server', 'client',
+        'services', 'service', 'api', 'cmd', 'modules', 'domain', 'engine',
+        'components', 'handlers', 'controllers', 'packages', 'main', 'java'
+      ]);
+      const CODE_EXT_RE = /\.(?:ts|tsx|js|jsx|mjs|cjs|py|pyw|java|kt|kts|go|rs|c|cpp|cc|cxx|h|hpp|cs|php|rb|swift|scala)$/i;
+      const IGNORE_FILE_RE = /(?:\.min\.js|\.bundle\.js|\.d\.ts|(?:\.|_)test\.|(?:\.|_)spec\.|\.generated\.)/i;
+
+      const rootName = String((dirHandle && dirHandle.name) || '').trim();
+      const startedAt = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+      const nowMs = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
+
+      const loaded = [];
+      const extraFileNames = [];
+      const extraFolderPaths = [];
+      const seenNames = new Set();
+      const seenFolders = new Set();
+
+      let scannedEntries = 0;
+      let visitedDirs = 0;
+      let earlyStopped = false;
+      let yieldCounter = 0;
+
+      const budgetExceeded = () => {
+        if (scannedEntries >= limits.maxScannedEntries) return true;
+        if (visitedDirs >= limits.maxVisitedDirs) return true;
+        if (nowMs() - startedAt >= limits.timeBudgetMs) return true;
+        if (loaded.length >= limits.maxReadFiles && seenNames.size >= limits.maxTotalNames) return true;
+        return false;
+      };
+
+      // BFS 队列项：{ handle, relPrefix, depth }
+      const queue = [{ handle: dirHandle, relPrefix: rootName, depth: 0 }];
+
+      while (queue.length > 0) {
+        if (budgetExceeded()) {
+          earlyStopped = true;
+          break;
+        }
+
+        const current = queue.shift();
+        visitedDirs += 1;
+
+        const prioritySubs = [];
+        const normalSubs = [];
+
+        let iterator;
+        try {
+          iterator = current.handle.entries ? current.handle.entries() : current.handle.values();
+        } catch (_) {
+          continue;
+        }
+
+        try {
+          for await (const rawEntry of iterator) {
+            scannedEntries += 1;
+            yieldCounter += 1;
+
+            const entry = Array.isArray(rawEntry) ? rawEntry[1] : rawEntry;
+            if (!entry || !entry.name) continue;
+            const name = String(entry.name);
+            const lower = name.toLowerCase();
+
+            if (entry.kind === 'directory') {
+              if (current.depth < limits.maxDepth && !name.startsWith('.') && !SKIP_DIRS.has(lower)) {
+                const subRel = current.relPrefix ? `${current.relPrefix}/${name}` : name;
+                const item = { handle: entry, relPrefix: subRel, depth: current.depth + 1 };
+                if (PRIORITY_DIRS.has(lower)) {
+                  prioritySubs.push(item);
+                } else {
+                  normalSubs.push(item);
+                }
+              }
+            } else if (entry.kind === 'file') {
+              if (CODE_EXT_RE.test(name) && !IGNORE_FILE_RE.test(name)) {
+                const relPath = current.relPrefix ? `${current.relPrefix}/${name}` : name;
+                const folderPart = current.relPrefix && rootName && current.relPrefix.startsWith(`${rootName}/`)
+                  ? current.relPrefix.slice(rootName.length + 1)
+                  : '';
+                if (folderPart && !seenFolders.has(folderPart) && extraFolderPaths.length < 16) {
+                  seenFolders.add(folderPart);
+                  extraFolderPaths.push(folderPart);
+                }
+
+                if (loaded.length < limits.maxReadFiles) {
+                  try {
+                    const file = await entry.getFile();
+                    if (file && file.size >= limits.minFileBytes && file.size <= limits.maxFileBytes) {
+                      const slice = typeof file.slice === 'function' ? file.slice(0, limits.maxFileBytesToRead) : file;
+                      const content = await slice.text();
+                      if (content && !content.includes('\u0000')) {
+                        loaded.push({ name, relPath, content });
+                        seenNames.add(name);
+                      }
+                    }
+                  } catch (_) {
+                    // ignore unreadable file
+                  }
+                } else if (!seenNames.has(name) && seenNames.size < limits.maxTotalNames) {
+                  seenNames.add(name);
+                  extraFileNames.push(name);
+                }
+              }
+            }
+
+            if (budgetExceeded()) {
+              earlyStopped = true;
+              break;
+            }
+
+            if (yieldCounter >= 24) {
+              yieldCounter = 0;
+              await new Promise((resolve) => setTimeout(resolve, 0));
+            }
+          }
+        } catch (_) {
+          // 忽略单个目录读取权限异常，继续处理队列中其他目录
+        }
+
+        if (earlyStopped) break;
+
+        // 优先源码目录插入队首，普通目录追加队尾，确保大仓第一时间直达 src/app/internal 等核心源码
+        for (let i = prioritySubs.length - 1; i >= 0; i -= 1) {
+          queue.unshift(prioritySubs[i]);
+        }
+        for (let i = 0; i < normalSubs.length; i += 1) {
+          queue.push(normalSubs[i]);
+        }
+      }
+
+      if (queue.length > 0) {
+        earlyStopped = true;
+      }
+
+      return {
+        projectName: rootName,
+        loaded,
+        extraFileNames,
+        extraFolderPaths,
+        scannedEntries,
+        visitedDirs,
+        earlyStopped,
+        elapsedMs: Math.max(1, Math.round(nowMs() - startedAt))
+      };
+    }
+
+    /**
+     * 降级目录选择处理（仅在不支持 showDirectoryPicker 的非安全上下文/旧浏览器生效）：
+     * 严格限制扫描条目数、读取文件数与单文件 16KB 分片读取，并定期让出主线程，杜绝卡死。
+     */
     async _handleRepoFolderSelected() {
       const files = this.els.repoFolderInput && this.els.repoFolderInput.files;
       if (!files || files.length === 0) return;
 
-      const IGNORE_DIRS_RE = /(?:^|\/)(?:node_modules|\.git|\.svn|\.hg|dist|build|out|target|__pycache__|\.venv|venv|env|\.next|\.nuxt|\.output|vendor|\.idea|\.vscode|coverage|bin|obj|pods|gradle|\.gradle|release|debug)(?:\/|$)/i;
+      const IGNORE_DIRS_RE = /(?:^|\/)(?:node_modules|\.git|\.svn|\.hg|dist|build|out|target|__pycache__|\.venv|venv|env|\.next|\.nuxt|\.output|vendor|\.idea|\.vscode|coverage|bin|obj|pods|gradle|\.gradle|release|debug|third_party|__tests__|tests?)(?:\/|$)/i;
       const CODE_EXT_RE = /\.(?:ts|tsx|js|jsx|mjs|cjs|py|pyw|java|kt|kts|go|rs|c|cpp|cc|cxx|h|hpp|cs|php|rb|swift|scala)$/i;
-      const IGNORE_FILE_RE = /(?:\.min\.js|\.bundle\.js|\.d\.ts|test\.|spec\.)/i;
+      const IGNORE_FILE_RE = /(?:\.min\.js|\.bundle\.js|\.d\.ts|(?:\.|_)test\.|(?:\.|_)spec\.)/i;
 
+      const MAX_VALID_SCANNED = 600;
+      const MAX_RAW_LOOP = 12000;
+      const MAX_READ_FILES = 16;
+      const MAX_EXTRA_NAMES = 24;
+      const MAX_FILE_BYTES_TO_READ = 16384;
+      const startedAt = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+
+      this.setLoading(true);
       const candidates = [];
+      const extraFileNames = [];
+      const seenNames = new Set();
       let rootFolderName = '';
-      for (let i = 0; i < files.length; i += 1) {
-        const f = files[i];
-        const rel = String(f.webkitRelativePath || f.name || '').replace(/\\/g, '/');
-        if (!rootFolderName && rel.includes('/')) {
-          rootFolderName = rel.split('/')[0];
-        }
-        if (f.size < 60 || f.size > 256 * 1024) continue;
-        if (IGNORE_DIRS_RE.test(rel)) continue;
-        if (!CODE_EXT_RE.test(f.name) || IGNORE_FILE_RE.test(f.name)) continue;
-        candidates.push({ file: f, relPath: rel });
-      }
+      let scannedEntries = 0;
+      let validScanned = 0;
+      let earlyStopped = false;
 
-      candidates.sort((a, b) => Math.abs(a.file.size - 6000) - Math.abs(b.file.size - 6000));
-      const picked = candidates.slice(0, 35);
-      const loaded = [];
-      for (let i = 0; i < picked.length; i += 1) {
-        try {
-          const content = await picked[i].file.text();
-          if (content.includes('\u0000')) continue;
-          loaded.push({ name: picked[i].file.name, relPath: picked[i].relPath, content });
-        } catch (_) {
-          // ignore
-        }
-      }
+      try {
+        for (let i = 0; i < files.length; i += 1) {
+          if (i >= MAX_RAW_LOOP || validScanned >= MAX_VALID_SCANNED) {
+            earlyStopped = true;
+            break;
+          }
+          scannedEntries += 1;
 
-      this.els.repoFolderInput.value = '';
-      if (loaded.length === 0) {
-        this.showToast('未找到常见源码文件（已自动忽略 node_modules / .git / 构建目录）');
-        return;
-      }
-      if (this.callbacks.onImportDomainRepo) {
-        this.callbacks.onImportDomainRepo(loaded, { projectName: rootFolderName });
+          const f = files[i];
+          const rel = String(f.webkitRelativePath || f.name || '').replace(/\\/g, '/');
+          if (!rootFolderName && rel.includes('/')) {
+            rootFolderName = rel.split('/')[0];
+          }
+          if (IGNORE_DIRS_RE.test(rel)) {
+            if (scannedEntries % 500 === 0) {
+              await new Promise((resolve) => setTimeout(resolve, 0));
+            }
+            continue;
+          }
+          validScanned += 1;
+          if (f.size < 8 || f.size > 2 * 1024 * 1024) continue;
+          if (!CODE_EXT_RE.test(f.name) || IGNORE_FILE_RE.test(f.name)) continue;
+
+          if (candidates.length < MAX_READ_FILES) {
+            candidates.push({ file: f, relPath: rel });
+            seenNames.add(f.name);
+          } else if (!seenNames.has(f.name) && seenNames.size < MAX_EXTRA_NAMES) {
+            seenNames.add(f.name);
+            extraFileNames.push(f.name);
+          }
+
+          if (candidates.length >= MAX_READ_FILES && seenNames.size >= MAX_EXTRA_NAMES) {
+            earlyStopped = i + 1 < files.length;
+            break;
+          }
+
+          if (scannedEntries % 200 === 0) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+          }
+        }
+
+        const loaded = [];
+        for (let i = 0; i < candidates.length; i += 1) {
+          try {
+            const rawFile = candidates[i].file;
+            const slice = typeof rawFile.slice === 'function' ? rawFile.slice(0, MAX_FILE_BYTES_TO_READ) : rawFile;
+            const content = await slice.text();
+            if (!content || content.includes('\u0000')) continue;
+            loaded.push({ name: rawFile.name, relPath: candidates[i].relPath, content });
+          } catch (_) {
+            // ignore
+          }
+        }
+
+        this.els.repoFolderInput.value = '';
+        if (loaded.length === 0) {
+          this.showToast('未找到常见源码文件（已自动忽略 node_modules / .git / 构建目录）');
+          return;
+        }
+        const elapsedMs = Math.max(
+          1,
+          Math.round((typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now()) - startedAt)
+        );
+        if (this.callbacks.onImportDomainRepo) {
+          this.callbacks.onImportDomainRepo(loaded, {
+            projectName: rootFolderName,
+            extraFileNames,
+            earlyStopped,
+            scannedEntries,
+            elapsedMs
+          });
+        }
+      } finally {
+        this.setLoading(false);
       }
     }
 

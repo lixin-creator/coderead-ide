@@ -1017,7 +1017,7 @@
 
         if (msg.type === 'OPEN_DOMAIN_PICKER') {
           if (isIdeCurrentlyActive() && renderer) {
-            renderer.openDomainRepoPicker();
+            renderer.openDomainRepoPicker({ fromMessage: true });
             sendResponse({ ok: true });
           } else {
             sendResponse({ ok: false, reason: 'ide_not_active' });
@@ -1092,8 +1092,17 @@
     await storageSet({ [domainKey]: profile });
     refreshAfterDomainChange();
     if (renderer) {
-      renderer.showToast(`已提取「${profile.projectName}」风格（${profile.fileNames.length} 文件 · ${profile.extractedSymbolCount} 符号）`);
-      renderer.appendTerminalLog(`workspace: synced domain profile "${profile.projectName}" (${profile.language})`, 'ok');
+      let summary = `已提取「${profile.projectName}」风格（${profile.fileNames.length} 模块 · ${profile.extractedSymbolCount} 符号）`;
+      let logLine = `workspace: synced domain profile "${profile.projectName}" (${profile.language}, ${profile.fileNames.length} modules)`;
+      if (profile.sampledEarlyStop) {
+        summary = `已快速抽样「${profile.projectName}」（采样 ${profile.realFileCount} 文件即停，${profile.extractedSymbolCount} 符号）`;
+        logLine = `workspace: sampled "${profile.projectName}" (${profile.realFileCount} files, early-stop in ${profile.elapsedMs || 1}ms)`;
+      } else if (profile.enriched) {
+        summary = `已提取「${profile.projectName}」风格（基于 ${profile.realFileCount} 文件智能补全至 ${profile.fileNames.length} 模块）`;
+        logLine = `workspace: enriched "${profile.projectName}" (${profile.realFileCount} -> ${profile.fileNames.length} modules, ${profile.extractedSymbolCount} symbols)`;
+      }
+      renderer.showToast(summary);
+      renderer.appendTerminalLog(logLine, 'ok');
     }
   }
 
